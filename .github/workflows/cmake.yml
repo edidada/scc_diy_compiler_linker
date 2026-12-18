@@ -30,13 +30,27 @@ jobs:
       - name: Configure with CMake
         shell: msys2 {0}
         run: |
-          cp -r '第10章/scc_linker' scc_ascii
-          cmake -S . -B build -G "MSYS Makefiles" -DCMAKE_BUILD_TYPE=Release -DSCC_SOURCE_DIR="$PWD/scc_ascii"
+          mkdir -p scc_ascii
+          cp -r '第4章/scc_lex' scc_ascii/ch4_lex
+          cp -r '第5章/scc_syntax' scc_ascii/ch5_syntax
+          cp -r '第6章' scc_ascii/ch6
+          cp -r '第7章' scc_ascii/ch7
+          cp -r '第8章' scc_ascii/ch8
+          cp -r '第9章/scc' scc_ascii/ch9_scc
+          cp -r '第10章/scc_linker' scc_ascii/ch10_linker
+          cmake -S . -B build -G "MSYS Makefiles" -DCMAKE_BUILD_TYPE=Release \
+            -DSCC_SOURCE_DIR="$PWD/scc_ascii/ch10_linker" \
+            -DSCC_CH4_DIR="$PWD/scc_ascii/ch4_lex" \
+            -DSCC_CH5_DIR="$PWD/scc_ascii/ch5_syntax" \
+            -DSCC_CH6_DIR="$PWD/scc_ascii/ch6" \
+            -DSCC_CH7_DIR="$PWD/scc_ascii/ch7" \
+            -DSCC_CH8_DIR="$PWD/scc_ascii/ch8" \
+            -DSCC_CH9_DIR="$PWD/scc_ascii/ch9_scc"
 
-      - name: Build SCC with CMake
+      - name: Build all chapters with CMake
         shell: msys2 {0}
         run: cmake --build build -j
 
-      - name: Compile and run generated HelloWorld
+      - name: Run chapter tests
         shell: msys2 {0}
         run: ctest --test-dir build --output-on-failure
