@@ -31,7 +31,8 @@ else()
         -Wno-main
         -Wno-unused-variable
         -Wno-unused-but-set-variable
-        -Wno-format`n        -include "${CMAKE_CURRENT_SOURCE_DIR}/compat.h"
+        -Wno-format
+        -include "${CMAKE_CURRENT_SOURCE_DIR}/compat.h"
         -finput-charset=GBK
         -fexec-charset=GBK
     )
