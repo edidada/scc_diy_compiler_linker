@@ -186,7 +186,7 @@ void compile(char *fname)
 /*********************************************************** 
  * 功能:	main主函数
  **********************************************************/
-void main(int argc, char ** argv)
+int main(int argc, char ** argv)
 {  
 	int i,opind;
 	char *ext;
@@ -195,7 +195,7 @@ void main(int argc, char ** argv)
 	subsystem = IMAGE_SUBSYSTEM_WINDOWS_CUI;
 	opind = process_command(argc,argv);
 	if(opind == 0)
-		return;
+		return 0;
 	for (i = 0; i < src_files.count; i++)
 	{
 		filename = src_files.data[i];
@@ -210,5 +210,6 @@ void main(int argc, char ** argv)
 	else
 		pe_output_file(outfile);
 
-	cleanup();	
+	cleanup();
+	return 0;
 }
