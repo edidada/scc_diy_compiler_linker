@@ -215,10 +215,14 @@ run_differential() {
         record FAIL "$category" "$base" "exit code differs: scc=$scc_run gcc=$ref_run"
         return
     fi
-    if ! diff -q "$dir/scc.norm" "$dir/ref.norm" >/dev/null 2>&1; then
-        local diff_head
-        diff_head=$(diff -u "$dir/ref.norm" "$dir/scc.norm" | head -n 12 | tr -d '\r' | tr '\n' ' ' | cut -c 1-220)
-        record FAIL "$category" "$base" "stdout differs from GCC oracle: $diff_head"
+    local scc_txt ref_txt
+    scc_txt=$(cat "$dir/scc.norm")
+    ref_txt=$(cat "$dir/ref.norm")
+    if [ "$scc_txt" != "$ref_txt" ]; then
+        local scc_head ref_head
+        scc_head=$(head -n 3 "$dir/scc.norm" | tr -d '\r' | tr '\n' ' ' | cut -c 1-120)
+        ref_head=$(head -n 3 "$dir/ref.norm" | tr -d '\r' | tr '\n' ' ' | cut -c 1-120)
+        record FAIL "$category" "$base" "stdout differs; scc=[$scc_head] gcc=[$ref_head]"
         return
     fi
     record PASS "$category" "$base" ""
