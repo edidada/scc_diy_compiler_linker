@@ -216,7 +216,9 @@ run_differential() {
         return
     fi
     if ! diff -q "$dir/scc.norm" "$dir/ref.norm" >/dev/null 2>&1; then
-        record FAIL "$category" "$base" "stdout differs from GCC oracle"
+        local diff_head
+        diff_head=$(diff -u "$dir/ref.norm" "$dir/scc.norm" | head -n 12 | tr -d '\r' | tr '\n' ' ' | cut -c 1-220)
+        record FAIL "$category" "$base" "stdout differs from GCC oracle: $diff_head"
         return
     fi
     record PASS "$category" "$base" ""
