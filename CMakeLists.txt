@@ -24,7 +24,11 @@ add_executable(scc ${SCC_SOURCES})
 target_include_directories(scc PRIVATE "${SCC_SOURCE_DIR}")
 
 if(MSVC)
-    target_compile_options(scc PRIVATE /W3)
+    target_compile_options(scc PRIVATE
+        /W3
+        /utf-8
+        /FI${CMAKE_CURRENT_SOURCE_DIR}/compat.h
+    )
 else()
     target_compile_options(scc PRIVATE
         -O2 -g -Wall
@@ -33,8 +37,8 @@ else()
         -Wno-unused-but-set-variable
         -Wno-format
         -include "${CMAKE_CURRENT_SOURCE_DIR}/compat.h"
-        -finput-charset=GBK
-        -fexec-charset=GBK
+        -finput-charset=UTF-8
+        -fexec-charset=UTF-8
     )
 endif()
 
