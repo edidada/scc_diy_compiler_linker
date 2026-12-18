@@ -2,11 +2,11 @@ name: CMake build and test
 
 on:
   push:
-    branches: [cmak]
+    branches: [cmake]
     paths-ignore:
       - '*.rar'
   pull_request:
-    branches: [cmak]
+    branches: [cmake]
   workflow_dispatch:
 
 permissions:
