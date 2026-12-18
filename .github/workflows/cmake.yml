@@ -38,6 +38,7 @@ jobs:
           cp -r '第8章' scc_ascii/ch8
           cp -r '第9章/scc' scc_ascii/ch9_scc
           cp -r '第10章/scc_linker' scc_ascii/ch10_linker
+          cp -r '第11章/scc_test_demo' scc_ascii/ch11_demo
           cmake -S . -B build -G "MSYS Makefiles" -DCMAKE_BUILD_TYPE=Release \
             -DSCC_SOURCE_DIR="$PWD/scc_ascii/ch10_linker" \
             -DSCC_CH4_DIR="$PWD/scc_ascii/ch4_lex" \
@@ -54,3 +55,13 @@ jobs:
       - name: Run chapter tests
         shell: msys2 {0}
         run: ctest --test-dir build --output-on-failure
+
+      - name: Run industrial-grade SCC regression suite
+        shell: msys2 {0}
+        continue-on-error: true
+        run: |
+          bash scripts/run_scc_suite.sh \
+            "$PWD/build/scc.exe" \
+            "$PWD/scc_ascii/ch11_demo" \
+            "$PWD/tests/scc_suite" \
+            "$PWD/build/scc_suite_work"
