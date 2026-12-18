@@ -1,5 +1,5 @@
 CC ?= gcc
-CFLAGS ?= -O2 -g -Wall -Wno-main -Wno-unused-variable -Wno-unused-but-set-variable -Wno-format -finput-charset=GBK -fexec-charset=GBK
+CFLAGS ?= -O2 -g -Wall -Wno-main -Wno-unused-variable -Wno-unused-but-set-variable -Wno-format -include compat.h -finput-charset=GBK -fexec-charset=GBK
 LDFLAGS ?=
 
 SCC_DIR := 第10章/scc_linker
