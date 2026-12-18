@@ -2,11 +2,11 @@ name: Make build and test
 
 on:
   push:
-    branches: [make]
+    branches: [make, utf8/make]
     paths-ignore:
       - '*.rar'
   pull_request:
-    branches: [make]
+    branches: [make, utf8/make]
   workflow_dispatch:
 
 permissions:
