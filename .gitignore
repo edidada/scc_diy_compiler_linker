@@ -1,0 +1,6 @@
+*~
+_*
+*.o
+*.d
+.DS_Store
+.idea
