@@ -4,7 +4,7 @@ project(scc_diy_compiler_linker C)
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 
-set(SCC_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/第10章/scc_linker")
+set(SCC_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/第10章/scc_linker" CACHE PATH "SCC source directory")
 set(SCC_SOURCES
     "${SCC_SOURCE_DIR}/dynarray.c"
     "${SCC_SOURCE_DIR}/dynstring.c"

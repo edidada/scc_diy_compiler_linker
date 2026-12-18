@@ -29,7 +29,9 @@ jobs:
 
       - name: Configure with CMake
         shell: msys2 {0}
-        run: cmake -S . -B build -G "MSYS Makefiles" -DCMAKE_BUILD_TYPE=Release
+        run: |
+          cp -r '第10章/scc_linker' scc_ascii
+          cmake -S . -B build -G "MSYS Makefiles" -DCMAKE_BUILD_TYPE=Release -DSCC_SOURCE_DIR="$PWD/scc_ascii"
 
       - name: Build SCC with CMake
         shell: msys2 {0}
