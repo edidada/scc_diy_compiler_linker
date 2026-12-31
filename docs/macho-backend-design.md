@@ -90,7 +90,8 @@ lea rsi, [rsp+8]        ; argv
 and rsp, -16            ; 16 字节对齐
 call main
 mov rdi, rax            ; exit code
-mov rax, 0x2000001      ; SYS_exit
+call qword ptr [rip+disp32] ; __got[exit]，走 libc exit 刷新 stdio 缓冲区
+mov rax, 0x2000001      ; 兜底 SYS_exit
 syscall
 ```
 
