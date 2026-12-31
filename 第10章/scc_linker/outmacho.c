@@ -6,6 +6,35 @@
 #define PAGE_SIZE 0x1000
 #define BASE_VMADDR 0x100000000ULL
 
+DynArray array_dll;
+DynArray array_lib;
+char *lib_path;
+short subsystem;
+char *entry_symbol;
+
+char *get_lib_path(void)
+{
+    char *p = (char *)malloc(2);
+    if (p) {
+        p[0] = '.';
+        p[1] = 0;
+    }
+    return p;
+}
+
+int load_obj_file(char *fname)
+{
+    (void)fname;
+    return 0;
+}
+
+int pe_output_file(char *filename)
+{
+    (void)filename;
+    error("Mach-O 构建不支持 Windows PE 输出");
+    return 1;
+}
+
 static void put16(unsigned char *p, unsigned int v)
 {
     p[0] = (unsigned char)(v & 0xff);

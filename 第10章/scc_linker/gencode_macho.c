@@ -31,6 +31,15 @@ Operand *optop;
 
 static unsigned char slot_used[MAX_TEMP_SLOTS + 1];
 
+void gen_byte(char c)
+{
+    int ind1 = ind + 1;
+    if (ind1 > sec_text->data_allocated)
+        section_realloc(sec_text, ind1);
+    sec_text->data[ind] = c;
+    ind = ind1;
+}
+
 static void ensure_text(int need)
 {
     if (need > sec_text->data_allocated)
