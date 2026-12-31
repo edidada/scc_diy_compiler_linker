@@ -2,11 +2,11 @@ name: CMake build and test (macOS)
 
 on:
   push:
-    branches: [cmake, utf8/cmake]
+    branches: [cmake, utf8/cmake, macos]
     paths-ignore:
       - '*.rar'
   pull_request:
-    branches: [cmake, utf8/cmake]
+    branches: [cmake, utf8/cmake, macos]
   workflow_dispatch:
 
 permissions:
