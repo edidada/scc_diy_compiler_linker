@@ -237,6 +237,7 @@ void coffreloc_direct_add(int offset, int cfsym, char section, char type)
 	rel->cfsym = cfsym;
 	rel->section = section;
     rel->type = type;
+    rel->addend = 0;
 }
 
 /*********************************************************** 
@@ -246,7 +247,7 @@ void coffreloc_direct_add(int offset, int cfsym, char section, char type)
  * offset:	需要进行重定位的代码或数据在其相应节的偏移位置
  * type:	重定位类型
  **********************************************************/
-void coffreloc_add(Section *sec, Symbol *sym, int offset, char type)
+void coffreloc_add_addend(Section *sec, Symbol *sym, int offset, char type, int addend)
 {
 	int cfsym;
 	char *name;
@@ -255,6 +256,12 @@ void coffreloc_add(Section *sec, Symbol *sym, int offset, char type)
 	name = ((TkWord*)tktable.data[sym->v])->spelling;
 	cfsym = coffsym_search(sec_symtab,name);
     coffreloc_direct_add(offset, cfsym, sec->index,type);
+    ((CoffReloc *)(sec_rel->data + sec_rel->data_offset - sizeof(CoffReloc)))->addend = addend;
+}
+
+void coffreloc_add(Section *sec, Symbol *sym, int offset, char type)
+{
+    coffreloc_add_addend(sec, sym, offset, type, 0);
 }
 
 /***********************************************************

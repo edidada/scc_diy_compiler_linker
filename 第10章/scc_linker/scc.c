@@ -208,7 +208,11 @@ int main(int argc, char ** argv)
 	if(output_type == OUTPUT_OBJ)
 		write_obj(outfile); 
 	else
+#ifdef SCC_TARGET_MACHO
+		macho_output_file(outfile);
+#else
 		pe_output_file(outfile);
+#endif
 
 	cleanup();
 	return 0;

@@ -36,21 +36,34 @@ function(scc_apply_compile_options target)
 endfunction()
 
 # Chapter 10: full compiler and linker
+set(SCC_BACKEND_SOURCES
+    "${SCC_SOURCE_DIR}/gencode.c"
+    "${SCC_SOURCE_DIR}/outpe.c"
+)
+if(APPLE)
+    set(SCC_BACKEND_SOURCES
+        "${SCC_SOURCE_DIR}/gencode_macho.c"
+        "${SCC_SOURCE_DIR}/outmacho.c"
+    )
+endif()
+
 add_executable(scc
     "${SCC_SOURCE_DIR}/dynarray.c"
     "${SCC_SOURCE_DIR}/dynstring.c"
     "${SCC_SOURCE_DIR}/error.c"
-    "${SCC_SOURCE_DIR}/gencode.c"
+    ${SCC_BACKEND_SOURCES}
     "${SCC_SOURCE_DIR}/grammar.c"
     "${SCC_SOURCE_DIR}/lex.c"
     "${SCC_SOURCE_DIR}/operand.c"
     "${SCC_SOURCE_DIR}/outcoff.c"
-    "${SCC_SOURCE_DIR}/outpe.c"
     "${SCC_SOURCE_DIR}/scc.c"
     "${SCC_SOURCE_DIR}/stack.c"
     "${SCC_SOURCE_DIR}/symbol.c"
 )
 target_include_directories(scc PRIVATE "${SCC_SOURCE_DIR}")
+if(APPLE)
+    target_compile_definitions(scc PRIVATE SCC_TARGET_MACHO=1)
+endif()
 scc_apply_compile_options(scc)
 
 add_custom_command(TARGET scc POST_BUILD

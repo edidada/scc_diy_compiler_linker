@@ -18,6 +18,43 @@ if(NOT version_rc EQUAL 0)
     message(FATAL_ERROR "scc -v failed (${version_rc}): ${version_error}")
 endif()
 
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+    execute_process(
+        COMMAND "${SCC_EXE}" -o HelloWorld HelloWorld.c
+        WORKING_DIRECTORY "${WORK_DIR}"
+        RESULT_VARIABLE macho_compile_rc
+        OUTPUT_VARIABLE macho_compile_output
+        ERROR_VARIABLE macho_compile_error
+    )
+    message(STATUS "macOS Mach-O compile output: ${macho_compile_output}${macho_compile_error}")
+    if(NOT macho_compile_rc EQUAL 0)
+        message(FATAL_ERROR "compiling Mach-O HelloWorld failed (${macho_compile_rc})")
+    endif()
+    if(NOT EXISTS "${WORK_DIR}/HelloWorld")
+        message(FATAL_ERROR "HelloWorld Mach-O executable was not produced")
+    endif()
+    file(READ "${WORK_DIR}/HelloWorld" macho_magic LIMIT 4 HEX)
+    string(TOUPPER "${macho_magic}" macho_magic)
+    if(NOT macho_magic STREQUAL "CFFAEDFE")
+        message(FATAL_ERROR "HelloWorld is not a 64-bit Mach-O file (magic=${macho_magic})")
+    endif()
+    execute_process(
+        COMMAND "${WORK_DIR}/HelloWorld"
+        WORKING_DIRECTORY "${WORK_DIR}"
+        RESULT_VARIABLE macho_run_rc
+        OUTPUT_VARIABLE macho_run_output
+        ERROR_VARIABLE macho_run_error
+    )
+    message(STATUS "HelloWorld Mach-O output: ${macho_run_output}${macho_run_error}")
+    if(NOT macho_run_rc EQUAL 0)
+        message(FATAL_ERROR "running Mach-O HelloWorld failed (${macho_run_rc})")
+    endif()
+    if(NOT macho_run_output MATCHES "Hello World!")
+        message(FATAL_ERROR "HelloWorld Mach-O did not print expected text: ${macho_run_output}")
+    endif()
+    return()
+endif()
+
 execute_process(
     COMMAND "${SCC_EXE}" -o HelloWorld.obj -c HelloWorld.c
     WORKING_DIRECTORY "${WORK_DIR}"

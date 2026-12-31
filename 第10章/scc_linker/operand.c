@@ -16,6 +16,10 @@ void operand_push(Type *type, int r, int value)
     optop->type = *type;
     optop->r = r;
     optop->value = value;
+    optop->slot = 0;
+#ifdef SCC_TARGET_MACHO
+    macho_capture_operand(optop);
+#endif
 }
 
 /***********************************************************
@@ -23,6 +27,9 @@ void operand_push(Type *type, int r, int value)
  **********************************************************/
 void operand_pop()
 {
+#ifdef SCC_TARGET_MACHO
+    macho_release_operand_slot(optop);
+#endif
 	optop--;
 }
 
@@ -58,6 +65,10 @@ void operand_assign(Operand *opd, int t, int r, int value)
 	opd->type.t = t;
 	opd->r = r;
 	opd->value = value;	
+    opd->slot = 0;
+#ifdef SCC_TARGET_MACHO
+    macho_capture_operand(opd);
+#endif
 }
 
 /*********************************************************** 

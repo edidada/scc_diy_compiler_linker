@@ -226,6 +226,7 @@ enum e_StorageClass
 	SC_LOCAL  =   0x00f1,		// 栈中变量
 	SC_LLOCAL =   0x00f2,       // 寄存器溢出存放栈中
 	SC_CMP    =   0x00f3,       // 使用标志寄存器
+	SC_TEMP   =   0x00f4,       // Mach-O 后端：值位于临时槽
 	SC_VALMASK=   0x00ff,       // 存储类型掩             
 	SC_LVAL   =   0x0100,       // 左值       
 	SC_SYM    =   0x0200,       // 符号	
@@ -408,6 +409,7 @@ typedef struct CoffReloc
     DWORD cfsym;				// 符号表的索引(从0开始)
 	BYTE  section;  // 此处讲一下为什么对COFF重定位结构进行修改记录Section信息*/
     BYTE  type;    
+    int addend;    // Mach-O 重定位附加偏移
 } CoffReloc;
 
 #pragma pack(pop)
@@ -420,6 +422,11 @@ void section_realloc(Section *sec, int new_size);
 void *section_ptr_add(Section *sec, int size);
 void coffsym_add_update(Symbol *s, int val, int sec_index,short type, char StorageClass);
 void coffreloc_add(Section *sec, Symbol *sym, int offset, char type);
+void coffreloc_add_addend(Section *sec, Symbol *sym, int offset, char type, int addend);
+int macho_output_file(char *filename);
+#define SCC_RELOC_PCREL32 1
+#define SCC_RELOC_ABS64   2
+#define SCC_RELOC_GOTPCREL 3
 void fpad(FILE *fp, int new_pos);
 void free_sections();
 void coffreloc_direct_add(int offset, int cfsym,char section, char type);
@@ -436,12 +443,15 @@ typedef struct Operand
     unsigned short r;       // 寄存器或存储类型
     int value;              // 常量值，适用于SC_GLOBAL
     struct Symbol *sym;     // 符号，适用于(SC_SYM | SC_GLOBAL)
+    int slot;               // Mach-O 后端临时槽位编号
 } Operand;
 
 void operand_push(Type *type, int r, int value);
 void operand_pop();
 void operand_swap();
 void operand_assign(Operand *opd, int t, int r, int v);
+void macho_release_operand_slot(Operand *opd);
+void macho_capture_operand(Operand *opd);
 void cancel_lvalue();
 void indirection();
 /*******************************oprand.h end****************************/
