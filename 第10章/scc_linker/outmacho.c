@@ -179,6 +179,7 @@ int macho_output_file(char *filename)
     unsigned char *filebuf, *bindbuf, *p;
     int total_file_size;
     int main_idx;
+    int exit_sym_idx;
     CoffSym *cs;
     SecDesc text_secs[2], data_secs[3];
     int ntext_secs, ndata_secs;
@@ -187,6 +188,13 @@ int macho_output_file(char *filename)
 
     if (!sec_symtab)
         error("Mach-O 输出：符号表未初始化");
+
+    /* 入口桩通过 libc exit 结束进程，确保 stdio 缓冲区被刷新 */
+    exit_sym_idx = coffsym_search(sec_symtab, "exit");
+    if (exit_sym_idx == 0) {
+        exit_sym_idx = coffsym_add(sec_symtab, "exit", 0, IMAGE_SYM_UNDEFINED,
+                                   CST_FUNC, IMAGE_SYM_CLASS_EXTERNAL);
+    }
     nsyms = sec_symtab->data_offset / (int)sizeof(CoffSym);
 
     code_size = sec_text->data_offset;
@@ -210,9 +218,12 @@ int macho_output_file(char *filename)
             rel++;
         }
     }
+    if (exit_sym_idx > 0 && exit_sym_idx < nsyms && got_index[exit_sym_idx] == 0) {
+        got_index[exit_sym_idx] = ++got_count;
+    }
 
     stub_offset = (int)align_up(code_size, 16);
-    stub_len = 31;
+    stub_len = 37;
     text_section_size = stub_offset + stub_len;
 
     hdr_size = header_size_for(rdata_size, bss_size);
@@ -430,11 +441,18 @@ int macho_output_file(char *filename)
         put32(s + 14, (unsigned int)(disp & 0xffffffff));
         /* mov rdi, rax */
         s[18] = 0x48; s[19] = 0x89; s[20] = 0xC7;
-        /* mov rax, 0x2000001 */
-        s[21] = 0x48; s[22] = 0xC7; s[23] = 0xC0;
-        s[24] = 0x01; s[25] = 0x00; s[26] = 0x00; s[27] = 0x02;
-        /* syscall; hlt */
-        s[28] = 0x0F; s[29] = 0x05; s[30] = 0xF4;
+        /* call qword ptr [rip+disp32] -> __got exit */
+        s[21] = 0xFF; s[22] = 0x15;
+        {
+            int gi = got_index[exit_sym_idx];
+            unsigned long long slot_addr = got_vmaddr + (gi - 1) * 8;
+            long long edisp = (long long)slot_addr - (long long)(stub_vmaddr + 27);
+            put32(s + 23, (unsigned int)(edisp & 0xffffffff));
+        }
+        /* fallback: mov rax, 0x2000001; syscall; hlt */
+        s[27] = 0x48; s[28] = 0xC7; s[29] = 0xC0;
+        s[30] = 0x01; s[31] = 0x00; s[32] = 0x00; s[33] = 0x02;
+        s[34] = 0x0F; s[35] = 0x05; s[36] = 0xF4;
     }
 
     /* 应用重定位 */
