@@ -1,0 +1,56 @@
+name: CMake build and test (macOS)
+
+on:
+  push:
+    branches: [cmake, utf8/cmake]
+    paths-ignore:
+      - '*.rar'
+  pull_request:
+    branches: [cmake, utf8/cmake]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure with CMake
+        run: |
+          mkdir -p scc_ascii
+          cp -R '第4章/scc_lex' scc_ascii/ch4_lex
+          cp -R '第5章/scc_syntax' scc_ascii/ch5_syntax
+          cp -R '第6章' scc_ascii/ch6
+          cp -R '第7章' scc_ascii/ch7
+          cp -R '第8章' scc_ascii/ch8
+          cp -R '第9章/scc' scc_ascii/ch9_scc
+          cp -R '第10章/scc_linker' scc_ascii/ch10_linker
+          cp -R '第11章/scc_test_demo' scc_ascii/ch11_demo
+          cmake -S . -B build -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release \
+            -DSCC_SOURCE_DIR="$PWD/scc_ascii/ch10_linker" \
+            -DSCC_CH4_DIR="$PWD/scc_ascii/ch4_lex" \
+            -DSCC_CH5_DIR="$PWD/scc_ascii/ch5_syntax" \
+            -DSCC_CH6_DIR="$PWD/scc_ascii/ch6" \
+            -DSCC_CH7_DIR="$PWD/scc_ascii/ch7" \
+            -DSCC_CH8_DIR="$PWD/scc_ascii/ch8" \
+            -DSCC_CH9_DIR="$PWD/scc_ascii/ch9_scc"
+
+      - name: Build all chapters with CMake
+        run: cmake --build build -j
+
+      - name: Run chapter tests
+        run: ctest --test-dir build --output-on-failure
+
+      - name: Run SCC regression suite (compile/link only on macOS)
+        continue-on-error: true
+        run: |
+          bash scripts/run_scc_suite.sh \
+            "$PWD/build/scc" \
+            "$PWD/scc_ascii/ch11_demo" \
+            "$PWD/tests/scc_suite" \
+            "$PWD/build/scc_suite_work"

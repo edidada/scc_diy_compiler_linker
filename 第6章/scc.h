@@ -1,7 +1,11 @@
 // 《自己动手写编译器、链接器》配套源代码
 
 #include <stdio.h>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <stdint.h>
+#endif
 
 /*******************************dynstring.h begin****************************/
 /*动态字符串定义*/

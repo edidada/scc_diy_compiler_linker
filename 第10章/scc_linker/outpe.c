@@ -250,7 +250,7 @@ char *get_dllname(char *libfile)
 	libname = libfile;
 	for(p = libfile + n1; n1 >0; p--)
 	{
-		if(*p == '\\')
+		if(*p == '\\' || *p == '/')
 		{
 			libname = p + 1;
 			break;
@@ -320,15 +320,19 @@ void get_entry_addr(struct PEInfo *pe)
  **********************************************************/
 char *get_lib_path()
 {
-    /* 我们假定编译需要链接的静态库放在与编译器同级目录的lib文件夹下
-	   此处需要讲一下静态库
-	*/
+    /* 我们假定编译需要链接的静态库放在与编译器同级目录的lib文件夹下 */
     char path[MAX_PATH];
-	char *p;
+    char *p;
     GetModuleFileNameA(NULL, path, sizeof(path));
-	p = strrchr(path,'\\');
-	*p = '\0';
-	strcat(path,"\\lib\\");
+#ifdef _WIN32
+    p = strrchr(path, '\\');
+    if (p) *p = '\0';
+    strcat(path, "\\lib\\");
+#else
+    p = strrchr(path, '/');
+    if (p) *p = '\0';
+    strcat(path, "/lib/");
+#endif
     return strdup(path);
 }
 
@@ -396,7 +400,7 @@ struct ImportSym *pe_add_import(struct PEInfo *pe, int sym_index, char *name)
 	{		
 		s = mallocz(sizeof(struct ImportSym) + strlen(name));
 		dynarray_add(&p->imp_syms, s);
-		strcpy((char*)&s->imp_sym.Name,name);
+		memcpy((char*)&s->imp_sym.Name, name, strlen(name) + 1);
 		return s;
 	}
 }
@@ -675,7 +679,6 @@ int pe_write(struct PEInfo *pe)
     for (i = 0; i < pe->sec_size; ++i)
 	{
 		Section *sec = pe->secs[i];
-        char *sh_name = sec->sh.Name; 
         unsigned long addr = sec->sh.VirtualAddress - nt_header.OptionalHeader.ImageBase; 
         unsigned long size = sec->data_offset; 
         IMAGE_SECTION_HEADER *psh = &sec->sh;
@@ -698,8 +701,6 @@ int pe_write(struct PEInfo *pe)
                     pe->iat_offs + addr, pe->iat_size);
             }  
 		}
-
-        strcpy((char*)psh->Name, sh_name);
 
         psh->VirtualAddress = addr;
         psh->Misc.VirtualSize = size;

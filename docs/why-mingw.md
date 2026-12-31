@@ -2,13 +2,22 @@
 
 ## 结论
 
-`scc` 本身是 Windows 原生程序：源码直接 `#include <windows.h>` 并调用 `GetModuleFileNameA`（`第10章/scc_linker/scc.h:4`、`outpe.c:328`），输出也是 Windows 的 COFF/PE 文件，因此必须在 Windows 上构建和测试。仓库当前统一选用 **MSYS2 提供的 MinGW-w64 GCC 工具链**（`gcc` + `make` + `cmake`，CMake 生成器为 `MSYS Makefiles`），CI 在 `windows-latest` 上通过 `msys2/setup-msys2` 安装：
+`scc` 是面向 Windows 的编译器：输出是 Windows 的 COFF/PE 文件，源码通过 `#include <windows.h>` 使用 PE/COFF 结构定义和 `GetModuleFileNameA`（`第10章/scc_linker/scc.h:4`、`outpe.c:328`）。源码已通过 `compat.h` 和 `#ifdef _WIN32` 做了宿主机适配：Windows 上使用 MSYS2 提供的 **MinGW-w64 GCC 工具链**（`gcc` + `make` + `cmake`，CMake 生成器为 `MSYS Makefiles`），macOS 上可用 Apple Clang 原生编译 `scc`、`scc_lex`、`scc_syntax`、`scc_ch9` 及各章节目标，并由 `.github/workflows/cmake-macos.yml` 在 `macos-latest` 上验证。
+
+需要注意：`scc` 生成的是 32 位 Windows PE，macOS 可以构建并运行 `scc` 本身，但不能直接执行生成出来的 `.exe`，因此 macOS 的回归套件只验证编译/链接产物（PE 头），不做运行时结果对比；完整的运行时测试仍在 Windows 上执行。
 
 ```text
 make  mingw-w64-x86_64-gcc  mingw-w64-x86_64-cmake
 ```
 
 这不是说 Windows 上只能装 MinGW，而是现有源码和构建脚本按 GCC 编写并已在 CI 上验证；换成 MSVC 可以编译，但仍有警告和未验证的链接/测试流程，目前没有接入 CI。
+
+## macOS 原生构建适配
+
+- `compat.h` 在非 Windows 宿主上提供 `IMAGE_*` PE 结构、`MAX_PATH`、控制台着色桩函数和基于 `_NSGetExecutablePath` 的 `GetModuleFileNameA`；各章 `scc.h` 在非 Windows 上把 `DWORD` 定义为 `uint32_t`，保证 PE 结构在 LP64 平台上的布局与 Windows 一致。
+- `outpe.c` 按平台使用 `/` 或 `\` 解析 `lib/` 目录和 `.slib` 文件名；同时修复了导入符号名拷贝越界和 PE 节名自拷贝问题。
+- `symbol.c` 用无符号比较处理 `SC_ANOM`/`SC_PARAMS` 高位标志，避免 LP64 编译器按有符号数比较产生错误索引。
+- macOS 的 `ctest` 会跳过执行生成的 Windows PE（只校验 `MZ` 头），回归脚本 `scripts/run_scc_suite.sh` 在 macOS/Linux 上自动切换为 compile/link-only 模式；完整运行时测试仍由 Windows CI 执行。
 
 ## 具体原因
 

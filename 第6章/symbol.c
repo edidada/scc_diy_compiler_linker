@@ -73,7 +73,7 @@ Symbol *sym_push(int v, Type *type, int r, int c)
 	ps->r = r;    
 
     // 不记录结构体成员及匿名符号
-	if((v & SC_STRUCT) || v < SC_ANOM)
+	if((v & SC_STRUCT) || (unsigned)v < (unsigned)SC_ANOM)
 	{
         // 更新单词sym_struct或sym_identifier字段
         ts = (TkWord*)tktable.data[(v & ~SC_STRUCT)];
@@ -103,7 +103,7 @@ void sym_pop(Stack *ptop, Symbol *b)
 	{
         v = s->v;
         // 更新单词表中sym_struct sym_identifier
-		if((v & SC_STRUCT) || v < SC_ANOM)
+		if((v & SC_STRUCT) || (unsigned)v < (unsigned)SC_ANOM)
 		{
             ts = (TkWord*)tktable.data[(v & ~SC_STRUCT)];
             if (v & SC_STRUCT)

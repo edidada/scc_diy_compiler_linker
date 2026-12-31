@@ -20,6 +20,21 @@ SUITE_DIR="$3"
 WORK_DIR="$4"
 ORACLE_CC="${ORACLE_CC:-gcc}"
 
+# Generated .exe files are Windows PE32 binaries.  macOS/Linux hosts can run
+# scc itself and produce them, but cannot execute them natively, so on those
+# hosts the runtime-oriented checks fall back to compile/link verification.
+RUN_PE=1
+case "$(uname -s)" in
+    Darwin|Linux) RUN_PE=0 ;;
+esac
+if [ "${SCC_RUN_PE:-}" = "1" ]; then
+    RUN_PE=1
+fi
+
+is_pe_file() {
+    [ -f "$1" ] && [ "$(head -c 2 "$1" 2>/dev/null)" = "MZ" ]
+}
+
 rm -rf "$WORK_DIR"
 mkdir -p "$WORK_DIR"
 SUMMARY_FILE="$WORK_DIR/summary.tsv"
@@ -91,6 +106,14 @@ run_console_demo() {
         record FAIL book-demo "$name" "scc build failed (rc=$rc): $(trim_log "$dir/compile.log")"
         return
     fi
+    if [ "$RUN_PE" -ne 1 ]; then
+        if is_pe_file "$dir/$name.exe"; then
+            record PASS book-demo-compile "$name" "compile/link only (host cannot execute PE32)"
+        else
+            record FAIL book-demo-compile "$name" "output is not a valid PE file"
+        fi
+        return
+    fi
     printf '%b' "$stdin_text" > "$dir/stdin.txt"
     ( cd "$dir" && run_limited 15 "./$name.exe" <stdin.txt >run.out 2>&1 )
     rc=$?
@@ -143,6 +166,12 @@ if [ -f "$CH11_DIR/console_entry.c" ]; then
     ce_rc=$?
     if [ $ce_rc -ne 0 ] || [ ! -f "$console_entry_dir/console_entry.exe" ]; then
         record FAIL book-demo console_entry "scc build failed (rc=$ce_rc): $(trim_log "$console_entry_dir/compile.log")"
+    elif [ "$RUN_PE" -ne 1 ]; then
+        if is_pe_file "$console_entry_dir/console_entry.exe"; then
+            record PASS book-demo-compile console_entry "compile/link only (host cannot execute PE32)"
+        else
+            record FAIL book-demo-compile console_entry "output is not a valid PE file"
+        fi
     else
         ( cd "$console_entry_dir" && run_limited 15 "./console_entry.exe" scc-arg-test >run.out 2>&1 )
         if grep -q "scc-arg-test" "$console_entry_dir/run.out" 2>/dev/null; then
@@ -185,6 +214,14 @@ run_differential() {
     rc=$?
     if [ $rc -ne 0 ] || [ ! -f "$dir/$base.exe" ]; then
         record FAIL "$category" "$base" "scc build failed (rc=$rc): $(trim_log "$dir/scc_build.log")"
+        return
+    fi
+    if [ "$RUN_PE" -ne 1 ]; then
+        if is_pe_file "$dir/$base.exe"; then
+            record PASS "$category-compile" "$base" "compile/link only (host cannot execute PE32)"
+        else
+            record FAIL "$category-compile" "$base" "output is not a valid PE file"
+        fi
         return
     fi
 
@@ -282,6 +319,9 @@ done
 echo
 echo "================ SCC regression summary ================"
 printf 'total=%d passed=%d failed=%d\n' "$total" "$passed" "$failed"
+if [ "$RUN_PE" -ne 1 ]; then
+    echo "host=$(uname -s) mode=compile/link-only (generated PE32 cannot be executed natively)"
+fi
 
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     {

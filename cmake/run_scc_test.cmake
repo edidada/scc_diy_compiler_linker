@@ -42,6 +42,19 @@ if(NOT link_rc EQUAL 0)
     message(FATAL_ERROR "linking HelloWorld.exe failed (${link_rc})")
 endif()
 
+if(CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+    if(NOT EXISTS "${WORK_DIR}/HelloWorld.exe")
+        message(FATAL_ERROR "HelloWorld.exe was not produced")
+    endif()
+    file(READ "${WORK_DIR}/HelloWorld.exe" pe_magic LIMIT 2 HEX)
+    string(TOUPPER "${pe_magic}" pe_magic)
+    if(NOT pe_magic STREQUAL "4D5A")
+        message(FATAL_ERROR "HelloWorld.exe is not a PE file (magic=${pe_magic})")
+    endif()
+    message(STATUS "macOS host: verified PE output HelloWorld.exe (MZ header); skipping execution of Windows PE")
+    return()
+endif()
+
 execute_process(
     COMMAND "${WORK_DIR}/HelloWorld.exe"
     WORKING_DIRECTORY "${WORK_DIR}"

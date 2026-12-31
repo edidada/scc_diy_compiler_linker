@@ -1,7 +1,11 @@
 // 《自己动手写编译器、链接器》配套源代码
 
 #include <stdio.h>
+#ifdef _WIN32
 #include <windows.h>
+#else
+#include <stdint.h>
+#endif
 
 /*******************************dynstring.h begin****************************/
 /*动态字符串定义*/
@@ -316,7 +320,11 @@ int calc_align(int n, int align);
 /******************************scc.h end*************************/
 
 /*******************************outcoff.h begin****************************/
+#ifdef _WIN32
 typedef unsigned long       DWORD;
+#else
+typedef uint32_t            DWORD;
+#endif
 typedef int                 BOOL;
 typedef unsigned char       BYTE;
 typedef unsigned short      WORD;
