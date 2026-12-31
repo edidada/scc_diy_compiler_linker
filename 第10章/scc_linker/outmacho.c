@@ -2,6 +2,7 @@
 // macOS x86_64 Mach-O 可执行文件输出（方案二，非 PIE）
 
 #include "scc.h"
+#include <sys/stat.h>
 
 #define PAGE_SIZE 0x1000
 #define BASE_VMADDR 0x100000000ULL
@@ -502,6 +503,7 @@ int macho_output_file(char *filename)
         }
         fwrite(filebuf, 1, total_file_size, fp);
         fclose(fp);
+        chmod(filename, 0755);
     }
 
     free(filebuf);
