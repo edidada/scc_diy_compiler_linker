@@ -43,6 +43,8 @@ Symbol *sym_direct_push(Stack *ss, int v, Type *type, int c)
 	s.type.t = type->t;
 	s.type.ref = type->ref;
     s.c = c;
+    s.is_undef = 0;
+    s.init_skip = 0;
     s.next = NULL;
 	p = (Symbol*)stack_push(ss,&s,sizeof(Symbol));
     return p;
@@ -149,11 +151,17 @@ int type_size(Type *t, int *a)
     bt = t->t & T_BTYPE;
 	switch(bt)
 	{
-    case T_STRUCT: 		
+    case T_STRUCT:
         s = t->ref;
         *a = s->r;
         return s->c;
-		
+    case T_UNION:
+        s = t->ref;
+        *a = s->r;
+        return s->c;
+    case T_LONG:
+        *a = 8;
+        return 8;
 	case T_PTR:
         if (t->t & T_ARRAY)
 	{

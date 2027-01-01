@@ -7,7 +7,7 @@
  * r:		操作数存储类型
  * value:	操作数值
  **********************************************************/
-void operand_push(Type *type, int r, int value)
+void operand_push(Type *type, int r, long long value)
 {
 
     if (optop >= opstack + (OPSTACK_SIZE - 1))
@@ -60,7 +60,7 @@ void check_lvalue()
  * r:		操作数存储类型
  * value:	操作数值		
  **********************************************************/
-void operand_assign(Operand *opd, int t, int r, int value)
+void operand_assign(Operand *opd, int t, int r, long long value)
 {
 	opd->type.t = t;
 	opd->r = r;

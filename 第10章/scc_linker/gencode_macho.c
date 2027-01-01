@@ -414,7 +414,7 @@ static void emit_dec(int reg)
 static int type_bytes(Type *t)
 {
     int bt = t->t & T_BTYPE;
-    if (bt == T_PTR || bt == T_FUNC || bt == T_STRUCT)
+    if (bt == T_PTR || bt == T_FUNC || bt == T_STRUCT || bt == T_UNION || bt == T_LONG)
         return 8;
     if (bt == T_INT)
         return 4;
@@ -717,6 +717,15 @@ int load_1(int rc, Operand *opd)
     return R_AX;
 }
 
+void macho_capture_return(Operand *opd)
+{
+    if (opd->slot == 0)
+        opd->slot = alloc_temp_slot();
+    emit_store_slot(opd->slot, R_AX);
+    opd->r = SC_TEMP;
+    opd->sym = NULL;
+}
+
 
 void gen_push_lvalue_value(void)
 {
@@ -733,20 +742,24 @@ void gen_incdec_lvalue(int delta, int is_post)
     Operand *opd = optop;
     Type type = opd->type;
     int step = delta;
+    int old_slot = 0;
     if ((type.t & T_BTYPE) == T_PTR)
         step = delta * pointed_size(&type);
     emit_get_value_to_reg(opd, R_AX);
     if (is_post)
     {
-        int old_slot = alloc_temp_slot();
+        old_slot = alloc_temp_slot();
         emit_store_slot(old_slot, R_AX);
-        opd->slot = old_slot;
     }
     emit_mov_imm64(R_CX, (unsigned long long)(long long)step);
     emit_add_rr(R_AX, R_CX);
     emit_get_addr_to_reg(opd, R_10);
     emit_store_to_addr(R_10, R_AX, &type);
-    if (!is_post)
+    if (is_post)
+    {
+        opd->slot = old_slot;
+    }
+    else
     {
         int slot = alloc_temp_slot();
         emit_store_slot(slot, R_AX);
@@ -849,6 +862,33 @@ void gen_invoke(int nb_args)
         emit_call_reg(R_11);
     }
 
+    /* Normalize narrow integer return values in RAX so 64-bit comparisons see sign. */
+    {
+        Type *rt = NULL;
+        if ((func->type.t & T_BTYPE) == T_FUNC && func->type.ref)
+            rt = &func->type.ref->type;
+        else if ((func->type.t & T_BTYPE) == T_PTR &&
+                 (pointed_type(&func->type)->t & T_BTYPE) == T_FUNC &&
+                 pointed_type(&func->type)->ref)
+            rt = &pointed_type(&func->type)->ref->type;
+        if (rt) {
+            int rsz = type_bytes(rt);
+            if (rsz == 4) {
+                emit_rex(1, R_AX, 0, R_AX);
+                emit_byte(0x63);
+                emit_modrm_reg(R_AX, R_AX);
+            } else if (rsz == 2) {
+                emit_rex(1, R_AX, 0, R_AX);
+                emit_byte(0x0F); emit_byte(0xBF);
+                emit_modrm_reg(R_AX, R_AX);
+            } else if (rsz == 1) {
+                emit_rex(1, R_AX, 0, R_AX);
+                emit_byte(0x0F); emit_byte(0xBE);
+                emit_modrm_reg(R_AX, R_AX);
+            }
+        }
+    }
+
     if (stack_args + pad)
         emit_add_rsp(8 * (stack_args + pad));
 
@@ -878,16 +918,17 @@ void gen_prolog(Type *func_type)
     sym = func_type->ref;
     for (ps = sym->next; ps != NULL && param_count < 64; ps = ps->next) {
         size = type_size(&ps->type, &align);
-        if ((ps->type.t & T_BTYPE) == T_STRUCT)
+        if (((ps->type.t & T_BTYPE) == T_STRUCT || (ps->type.t & T_BTYPE) == T_UNION))
             size = 8;
         if (align < 1)
             align = 1;
         loc = -calc_align(-(loc - size), align);
         p_index[param_count] = param_count;
         p_offset[param_count] = loc;
-        p_width[param_count] = (ps->type.t & T_BTYPE) == T_STRUCT ? 8 : type_bytes(&ps->type);
+        p_width[param_count] = ((ps->type.t & T_BTYPE) == T_STRUCT || (ps->type.t & T_BTYPE) == T_UNION) ? 8 : type_bytes(&ps->type);
         p_width[param_count] = size > 0 ? p_width[param_count] : 1;
-        sym_push(ps->v & ~SC_PARAMS, &ps->type, SC_LOCAL | SC_LVAL, loc);
+        if ((ps->v & ~SC_PARAMS) != 0)
+            sym_push(ps->v & ~SC_PARAMS, &ps->type, SC_LOCAL | SC_LVAL, loc);
         param_count++;
     }
 
@@ -952,6 +993,8 @@ void init_variable(Type *type, Section *sec, int c, int v)
             *(char *)ptr = (char)optop->value;
         } else if (bt == T_SHORT) {
             *(short *)ptr = (short)optop->value;
+        } else if (bt == T_LONG) {
+            *(long long *)ptr = (long long)optop->value;
         } else {
             if (optop->r & SC_SYM) {
                 memset(ptr, 0, 8);

@@ -32,6 +32,42 @@ static void macro_remove(const char *name){
     Macro **p=&macros;
     while(*p){ if(!strcmp((*p)->name,name)){ *p=(*p)->next; return;} p=&(*p)->next; }
 }
+typedef struct MacroSave { char *name; Macro *saved; struct MacroSave *next; } MacroSave;
+static MacroSave *macro_saves;
+static Macro *macro_clone(Macro *src){
+    Macro *m;
+    int i;
+    if(!src) return NULL;
+    m=malloc(sizeof(Macro)); *m=*src;
+    m->name=xstrdup(src->name);
+    m->body=xstrdup(src->body);
+    for(i=0;i<m->nparams && i<32;i++) m->params[i]=xstrdup(src->params[i]);
+    m->next=NULL;
+    return m;
+}
+static void macro_push(const char *name){
+    MacroSave *sv=malloc(sizeof(MacroSave));
+    sv->name=xstrdup(name);
+    sv->saved=macro_clone(macro_find(name));
+    sv->next=macro_saves;
+    macro_saves=sv;
+}
+static void macro_pop(const char *name){
+    MacroSave **p=&macro_saves;
+    while(*p){
+        if(!strcmp((*p)->name,name)){
+            MacroSave *sv=*p;
+            *p=sv->next;
+            macro_remove(name);
+            if(sv->saved){
+                sv->saved->next=macros;
+                macros=sv->saved;
+            }
+            return;
+        }
+        p=&(*p)->next;
+    }
+}
 static int is_id0(char c){ return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||c=='_'; }
 static int is_idc(char c){ return is_id0(c)||(c>='0'&&c<='9'); }
 static char *trim_dup(const char *s,int n){
@@ -308,16 +344,23 @@ static char *clean_source(const char *raw){
 static const char *builtin_header(const char *name){
     if(!strcmp(name,"stdio.h")) return
         "#define NULL 0\n#define EOF (-1)\n"
+        "typedef struct FILE FILE;\n"
         "int printf(char *fmt, ...);\nint sprintf(char *s, char *fmt, ...);\n"
-        "int puts(char *s);\nint putchar(int c);\nint getchar();\n";
+        "int puts(char *s);\nint putchar(int c);\nint getchar();\n"
+        "FILE *fopen(char *p, char *m);\nint fclose(FILE *f);\n"
+        "int fwrite(char *p, int s, int n, FILE *f);\nint fread(char *p, int s, int n, FILE *f);\n"
+        "int fprintf(FILE *f, char *fmt, ...);\nint fgetc(FILE *f);\nint fputc(int c, FILE *f);\nint getc(FILE *f);\nchar *fgets(char *s, int n, FILE *f);\n"
+        "extern FILE *stdout;\n";
     if(!strcmp(name,"stdlib.h")) return
         "#define NULL 0\n#define EXIT_SUCCESS 0\n#define EXIT_FAILURE 1\n"
         "int abs(int x);\nint atoi(char *s);\nvoid *malloc(int n);\nvoid *calloc(int n, int m);\nvoid free(void *p);\nvoid exit(int c);\n";
     if(!strcmp(name,"string.h")) return
-        "int strlen(char *s);\nint strcmp(char *a, char *b);\nchar *strcpy(char *d, char *s);\nvoid *memset(void *p, int c, int n);\n";
+        "int strlen(char *s);\nint strcmp(char *a, char *b);\nchar *strcpy(char *d, char *s);\nvoid *memset(void *p, int c, int n);\n"
+        "char *strncpy(char *d, char *s, int n);\nchar *strcat(char *d, char *s);\nint strncmp(char *a, char *b, int n);\n"
+        "char *strchr(char *s, int c);\nchar *strrchr(char *s, int c);\nchar *strstr(char *h, char *n);\n";
     if(!strcmp(name,"stdint.h")) return
-        "#define int8_t char\n#define int16_t short\n#define int32_t int\n#define int64_t int\n#define intptr_t int\n#define size_t int\n#define uint8_t int\n#define uint16_t int\n#define uint32_t int\n";
-    if(!strcmp(name,"stddef.h")) return "#define NULL 0\n#define size_t int\n";
+        "#define int8_t char\n#define int16_t short\n#define int32_t int\n#define int64_t long\n#define intptr_t long\n#define size_t long\n#define uint8_t int\n#define uint16_t int\n#define uint32_t int\n#define uint64_t long\n";
+    if(!strcmp(name,"stddef.h")) return "#define NULL 0\n#define size_t long\n";
     if(!strcmp(name,"stdarg.h")) return "#define va_list char *\n";
     if(!strcmp(name,"limits.h")) return "#define CHAR_BIT 8\n#define INT_MAX 2147483647\n#define INT_MIN (-2147483647-1)\n";
     if(!strcmp(name,"stdbool.h")) return "#define bool int\n#define true 1\n#define false 0\n";
@@ -492,6 +535,21 @@ static void process_text(const char *text, FILE *out, const char *display, int d
                     if(newline>0) logical_line=newline-1;
                     fputs("\r\n",out);
                 } else if(!strcmp(dir,"pragma")){
+                    char *pr=rest;
+                    while(*pr==' '||*pr=='\t') pr++;
+                    if(!strncmp(pr,"push_macro",10) || !strncmp(pr,"pop_macro",9)){
+                        int is_push=!strncmp(pr,"push_macro",10);
+                        char *q=strchr(pr,'"');
+                        if(!q) q=strchr(pr,'\'');
+                        if(q){
+                            char quote=*q++; char *e=strchr(q,quote);
+                            if(e && e>q){
+                                char *nm=xstrndup(q,e-q);
+                                if(is_push) macro_push(nm); else macro_pop(nm);
+                                free(nm);
+                            }
+                        }
+                    }
                     fputs("\r\n",out);
                 } else {
                     pp_file=display; pp_line=logical_line; error("暂不支持的预处理指令:#%s",dir);
@@ -555,7 +613,11 @@ static char *concat_strings(const char *s){
 
 /* Open fname, preprocess it, and return a rewound temp stream for the lexer. */
 FILE *preprocess_open(const char *fname){
-    char *raw=read_all(fname);
+    char *raw;
+    define_macro("__LP64__ 1", 1, "<builtin>");
+    define_macro("__x86_64__ 1", 1, "<builtin>");
+    define_macro("__linux__ 1", 1, "<builtin>");
+    raw=read_all(fname);
     if(!raw){ printf("cannot open SC source file"); return NULL; }
     char *clean=clean_source(raw); free(raw);
     FILE *out=tmpfile();

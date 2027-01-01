@@ -42,82 +42,296 @@ void translation_unit()
  *	     {<TK_COMMA> <declarator>[<TK_ASSIGN><initializer>]}
  *		 <TK_SEMICOLON>
   **********************************************************/
+static int init_slot_count(Type *t)
+{
+	int bt = t->t & T_BTYPE;
+	if (bt == T_STRUCT)
+	{
+		int n = 0;
+		Symbol *m = t->ref ? t->ref->next : NULL;
+		for (; m; m = m->next)
+			if (!m->init_skip)
+				n += init_slot_count(&m->type);
+		return n > 0 ? n : 1;
+	}
+	if (bt == T_UNION)
+	{
+		Symbol *m = t->ref ? t->ref->next : NULL;
+		while (m && m->init_skip)
+			m = m->next;
+		return m ? init_slot_count(&m->type) : 1;
+	}
+	if ((t->t & T_ARRAY) && t->ref)
+	{
+		int n = t->ref->c > 0 ? t->ref->c : 1;
+		int one = init_slot_count(&t->ref->type);
+		return n * one;
+	}
+	return 1;
+}
+
+static int infer_array_len(Type *type)
+{
+	int n, i, t;
+	int depth = 0, paren = 0, bracket = 0;
+	int cur = 0, max = 0, started = 0, designated = 0;
+	int saw_nested_brace = 0;
+
+	tok_capture_begin();
+	if (token == TK_CSTR)
+	{
+		get_token();
+	}
+	else if (token == TK_BEGIN)
+	{
+		do
+		{
+			if (token == TK_BEGIN) depth++;
+			else if (token == TK_END) depth--;
+			get_token();
+		} while (depth > 0);
+	}
+	else
+	{
+		while (token != TK_SEMICOLON && token != TK_COMMA && token != TK_EOF)
+			get_token();
+	}
+	tok_capture_rewind();
+	n = tok_capture_count();
+	if (n <= 0)
+		return 0;
+	if (tok_capture_code(0) == TK_CSTR)
+	{
+		if (tok_capture_wide(0))
+		{
+			int k = 0, j = 0;
+			const unsigned char *u = (const unsigned char *)tkstr.data;
+			while (j < tkstr.count && u[j])
+			{
+				if (u[j] < 0x80) j += 1;
+				else if ((u[j] & 0xE0) == 0xC0) j += 2;
+				else if ((u[j] & 0xF0) == 0xE0) j += 3;
+				else if ((u[j] & 0xF8) == 0xF0) j += 4;
+				else j += 1;
+				k++;
+			}
+			return k + 1;
+		}
+		return tok_capture_strcount(0);
+	}
+	if (tok_capture_code(0) != TK_BEGIN)
+		return 0;
+	i = 1;
+	while (i < n)
+	{
+		t = tok_capture_code(i);
+		i++;
+		if (depth == 0 && paren == 0 && bracket == 0 && t == TK_END)
+		{
+			if (started && cur + 1 > max)
+				max = cur + 1;
+			break;
+		}
+		if (t == TK_BEGIN)
+		{
+			if (depth == 0 && paren == 0 && bracket == 0)
+			{
+				started = 1;
+				saw_nested_brace = 1;
+			}
+			depth++;
+			continue;
+		}
+		if (t == TK_END && depth > 0) { depth--; continue; }
+		if (t == TK_OPENPA) { paren++; continue; }
+		if (t == TK_CLOSEPA && paren > 0) { paren--; continue; }
+		if (depth == 0 && paren == 0 && bracket == 0 && t == TK_OPENBR)
+		{
+			if (i + 1 < n && tok_capture_code(i) == TK_CINT &&
+			    tok_capture_code(i + 1) == TK_CLOSEBR)
+			{
+				cur = tok_capture_value(i);
+				i += 2;
+				if (i < n && tok_capture_code(i) == TK_ASSIGN)
+					i++;
+				started = 0;
+				designated = 1;
+				continue;
+			}
+			bracket++;
+			continue;
+		}
+		if (t == TK_CLOSEBR && bracket > 0) { bracket--; continue; }
+		if (depth == 0 && paren == 0 && bracket == 0 && t == TK_COMMA)
+		{
+			if (started && cur + 1 > max)
+				max = cur + 1;
+			cur++;
+			started = 0;
+			designated = 0;
+			continue;
+		}
+		if (depth == 0 && paren == 0 && bracket == 0 &&
+		    t != TK_ASSIGN && t != TK_CLOSEPA && t != TK_EOF)
+			started = 1;
+	}
+	(void)designated;
+	if (max > 0 && !saw_nested_brace && type && type->ref)
+	{
+		int slots = init_slot_count(&type->ref->type);
+		if (slots > 1)
+			max = (max + slots - 1) / slots;
+	}
+	return max;
+}
+
 void external_declaration(int l)
 {
 	Type btype, type;
-	int v, has_init, r,addr;
-	Symbol *sym;
-	Section *sec=NULL;
+	int v, has_init, r, addr;
+	int is_typedef = 0, is_extern = 0, is_static = 0;
+	Symbol *sym, *existing;
+	Section *sec = NULL;
+
+	while (token == KW_TYPEDEF || token == KW_STATIC || token == KW_EXTERN ||
+	       token == KW_CONST || token == KW_VOLATILE || token == KW_RESTRICT)
+	{
+		if (token == KW_TYPEDEF) is_typedef = 1;
+		else if (token == KW_EXTERN) is_extern = 1;
+		else if (token == KW_STATIC) is_static = 1;
+		syntax_state = SNTX_SP;
+		get_token();
+	}
 
 	if (!type_specifier(&btype)) 
 	{
 		expect("<类型区分符>");
 	}
 	
-	if (btype.t == T_STRUCT && token == TK_SEMICOLON) 
+	if (token == TK_SEMICOLON)
 	{
 		get_token();
 		return;
 	}
-    while (1) 
+	while (1) 
 	{
 		type = btype;
-		declarator (&type, &v,NULL);
+		declarator (&type, &v, NULL);
 
 		if (token == TK_BEGIN) //函数定义
 		{
 			if (l == SC_LOCAL)
 				error("不支持函数嵌套定义");
-			
 			if ((type.t & T_BTYPE) != T_FUNC)
 				expect("<函数定义>");	
-			
 			sym = sym_search(v);
-			if (sym)	// 函数前面声明过，现在给出函数定义
+			if (sym)	
 			{
 				if ((sym->type.t & T_BTYPE) != T_FUNC)
 					error("'%s'重定义", get_tkstr(v));
 				sym->type = type;
 			}
 			else
-			{				
 				sym = func_sym_push(v, &type);
-			}
 			sym->r = SC_SYM | SC_GLOBAL;
 			funcbody(sym);
 			break;
 		}
 		else
 		{
-			if ((type.t & T_BTYPE) == T_FUNC) // 函数声明
+			if (is_typedef)
 			{
-				if (sym_search(v) == NULL)
-				{
+				sym_push(v, &type, SC_TYPEDEF, 0);
+			}
+			else if ((type.t & T_BTYPE) == T_FUNC)
+			{
+				existing = sym_search(v);
+				if (existing == NULL)
 					sym_push(v, &type, SC_GLOBAL | SC_SYM, 0);
+				else if ((existing->type.t & T_BTYPE) == T_FUNC)
+					existing->type = type;
+			}
+			else if (is_extern)
+			{
+				existing = sym_search(v);
+				if (existing == NULL)
+				{
+					int er = SC_GLOBAL | SC_SYM;
+					if (!(type.t & T_ARRAY))
+						er |= SC_LVAL;
+					sym = sym_push(v, &type, er, 0);
+					sym->is_undef = 1;
+					coffsym_add_update(sym, 0, IMAGE_SYM_UNDEFINED, 0, IMAGE_SYM_CLASS_EXTERNAL);
 				}
 			}
-			else //变量声明
+			else
 			{
 				r=0;
 				if (!(type.t & T_ARRAY))
 					r |= SC_LVAL;
-				
 				r |= l;
+				if (l == SC_LOCAL && is_static)
+					;
 				has_init = (token == TK_ASSIGN);
-
 				if(has_init)
 				{
-					get_token(); //不能放到后面，char str[]="abc"情况，需要allocate_storage求字符串长度				    
+					get_token();
+					if ((type.t & T_ARRAY) && type.ref && type.ref->c < 0)
+					{
+						int inferred = infer_array_len(&type);
+						if (inferred > 0)
+							type.ref->c = inferred;
+					}
 				}
-		
-				sec = allocate_storage(&type,r, has_init, v, &addr); 
-			    sym = var_sym_put(&type, r, v, addr);
-				if(l == SC_GLOBAL)
-					coffsym_add_update(sym, addr, sec->index,0,IMAGE_SYM_CLASS_EXTERNAL); 
 
-				if(has_init)
+				if (l == SC_LOCAL && is_static)
 				{
-					initializer(&type, addr, sec);
+					static int static_local_seq = 0;
+					char uniq[160];
+					int uv, gr, gaddr;
+					Section *gsec;
+					Symbol *gsym, *alias;
+					const char *nm = ((TkWord *)tktable.data[v])->spelling;
+					sprintf(uniq, "__static_%d_%s", ++static_local_seq, nm);
+					uv = tkword_insert(uniq)->tkcode;
+					gr = SC_GLOBAL;
+					if (!(type.t & T_ARRAY))
+						gr |= SC_LVAL;
+					gsec = allocate_storage(&type, gr, has_init, uv, &gaddr);
+					gsym = var_sym_put(&type, gr, uv, gaddr);
+					if (gsym)
+					{
+						coffsym_add_update(gsym, gaddr, gsec->index, 0, IMAGE_SYM_CLASS_EXTERNAL);
+						if (has_init)
+							initializer(&type, gaddr, gsec);
+					}
+					alias = sym_push(v, &type, (gr | SC_SYM), 0);
+					if (alias && gsym)
+						alias->c = gsym->c;
+				}
+				else if ((existing = (l == SC_GLOBAL) ? sym_search(v) : NULL) &&
+				         ((existing->r & SC_VALMASK) != SC_TYPEDEF) &&
+				         ((existing->type.t & T_BTYPE) != T_FUNC))
+				{
+					if (has_init || existing->is_undef)
+					{
+						sec = allocate_storage(&type, r, has_init, v, &addr);
+						existing->type = type;
+						existing->r = r | SC_SYM;
+						existing->is_undef = 0;
+						coffsym_add_update(existing, addr, sec->index, 0, IMAGE_SYM_CLASS_EXTERNAL);
+						if (has_init)
+							initializer(&type, addr, sec);
+					}
+				}
+				else
+				{
+					sec = allocate_storage(&type, r, has_init, v, &addr); 
+					sym = var_sym_put(&type, r, v, addr);
+					if (l == SC_GLOBAL)
+						coffsym_add_update(sym, addr, sec->index, 0, IMAGE_SYM_CLASS_EXTERNAL); 
+					if (has_init)
+						initializer(&type, addr, sec);
 				}
 			}
 		    if (token == TK_COMMA) 
@@ -134,7 +348,6 @@ void external_declaration(int l)
 	}	
 }
 
-
 /*********************************************************** 
  * 功能:	解析初值符
  * type:	变量类型
@@ -143,18 +356,317 @@ void external_declaration(int l)
  *
  * < initializer>::=<assignment_expression>
  **********************************************************/
-void initializer(Type *type, int c, Section *sec)
+static void initializer_rec(Type *type, int c, Section *sec);
+static int try_const_expr(long long *out);
+
+static void initializer_array(Type *type, int c, Section *sec)
 {
-	if (type->t & T_ARRAY && sec) 
+	Type elem;
+	int esize, ealign, count, idx = 0;
+
+	count = type->ref->c;
+	elem = type->ref->type;
+	type_size(&elem, &ealign);
+	type_size(&elem, &ealign);
+	esize = type_size(&elem, &ealign);
+	get_token(); /* '{' */
+	while (token != TK_END && token != TK_EOF)
 	{
-        memcpy(sec->data + c , tkstr.data, tkstr.count);
+		if (token == TK_OPENBR)
+		{
+			int ix = 0;
+			get_token();
+			if (token == TK_CINT)
+			{
+				ix = tkvalue;
+				get_token();
+			}
+			else if (token >= TK_IDENT)
+			{
+				Symbol *s = sym_search(token);
+				ix = s ? s->c : 0;
+				get_token();
+			}
+			skip(TK_CLOSEBR);
+			skip(TK_ASSIGN);
+			idx = ix;
+		}
+		if (idx < count)
+			initializer_rec(&elem, c + idx * esize, sec);
+		else
+		{
+			initializer_rec(&elem, c, sec);
+		}
+		idx++;
+		if (token == TK_COMMA)
+		{
+			get_token();
+			if (token == TK_END)
+				break;
+		}
+		else
+			break;
+	}
+	skip(TK_END);
+}
+
+static void initializer_flat(Type *type, int c, Section *sec);
+
+static void initializer_flat(Type *type, int c, Section *sec)
+{
+	int bt = type->t & T_BTYPE;
+	if (type->t & T_ARRAY)
+	{
+		Type elem = type->ref->type;
+		int esize, ealign, cnt, i;
+		cnt = type->ref->c;
+		type_size(&elem, &ealign);
+		esize = type_size(&elem, &ealign);
+		for (i = 0; i < cnt; i++)
+		{
+			if (i > 0)
+			{
+				if (token == TK_COMMA)
+					get_token();
+				else
+					break;
+			}
+			initializer_flat(&elem, c + i * esize, sec);
+		}
+	}
+	else if (bt == T_STRUCT || bt == T_UNION)
+	{
+		Symbol *mem = type->ref ? type->ref->next : NULL;
+		while (mem)
+		{
+			if (mem->init_skip) { mem = mem->next; continue; }
+			initializer_flat(&mem->type, c + mem->c, sec);
+			if (bt == T_UNION)
+				break;
+			mem = mem->next;
+			if (mem)
+			{
+				if (token == TK_COMMA)
+					get_token();
+				else
+					break;
+			}
+		}
+	}
+	else
+	{
+		initializer_rec(type, c, sec);
+	}
+}
+
+static void initializer_struct(Type *type, int c, Section *sec)
+{
+	Symbol *mem;
+	get_token(); /* '{' */
+	mem = type->ref ? type->ref->next : NULL;
+	while (token != TK_END && token != TK_EOF)
+	{
+		while (mem && mem->init_skip && token != TK_DOT)
+			mem = mem->next;
+		if (token == TK_DOT)
+		{
+			int name;
+			Symbol *target = NULL;
+			get_token();
+			name = token;
+			if (name < TK_IDENT)
+				expect("成员变量名");
+			get_token();
+			skip(TK_ASSIGN);
+			for (target = type->ref->next; target != NULL; target = target->next)
+			{
+				if ((target->v & ~SC_MEMBER) == name)
+					break;
+			}
+			if (!target)
+				error("没有此成员变量: %s", get_tkstr(name));
+			initializer_rec(&target->type, c + target->c, sec);
+			mem = target->next;
+		}
+		else
+		{
+			if (mem)
+			{
+				initializer_rec(&mem->type, c + mem->c, sec);
+				if ((type->t & T_BTYPE) == T_UNION)
+					mem = NULL;
+				else
+					mem = mem->next;
+			}
+			else
+			{
+				assignment_expression();
+				operand_pop();
+			}
+		}
+		if (token == TK_COMMA)
+		{
+			get_token();
+			if (token == TK_END)
+				break;
+		}
+		else
+			break;
+	}
+	skip(TK_END);
+}
+
+static int utf8_decode_all(const unsigned char *u, int len, int *out, int max)
+{
+	int j = 0, k = 0;
+	while (j < len && u[j])
+	{
+		int cp;
+		if (u[j] < 0x80) { cp = u[j]; j += 1; }
+		else if ((u[j] & 0xE0) == 0xC0 && j + 1 < len)
+		{ cp = ((u[j] & 0x1F) << 6) | (u[j+1] & 0x3F); j += 2; }
+		else if ((u[j] & 0xF0) == 0xE0 && j + 2 < len)
+		{ cp = ((u[j] & 0x0F) << 12) | ((u[j+1] & 0x3F) << 6) | (u[j+2] & 0x3F); j += 3; }
+		else if ((u[j] & 0xF8) == 0xF0 && j + 3 < len)
+		{ cp = ((u[j] & 0x07) << 18) | ((u[j+1] & 0x3F) << 12) | ((u[j+2] & 0x3F) << 6) | (u[j+3] & 0x3F); j += 4; }
+		else { cp = u[j]; j += 1; }
+		if (k < max)
+			out[k] = cp;
+		k++;
+	}
+	return k;
+}
+
+static void initializer_string(Type *type, int c, Section *sec)
+{
+	int size, align, n;
+	type_size(type, &align);
+	size = type_size(type, &align);
+	if (tkstr_wide)
+	{
+		int *cps = (int *)malloc(sizeof(int) * (tkstr.count + 2));
+		int ncp, slots, i;
+		ncp = utf8_decode_all((const unsigned char *)tkstr.data, tkstr.count, cps, tkstr.count + 1);
+		slots = size / 4;
+		if (sec)
+		{
+			for (i = 0; i < slots; i++)
+			{
+				int val = (i < ncp) ? cps[i] : 0;
+				memcpy(sec->data + c + i * 4, &val, 4);
+			}
+		}
+		else
+		{
+			Type it;
+			it.t = T_INT;
+			it.ref = NULL;
+			for (i = 0; i < slots; i++)
+			{
+				int val = (i < ncp) ? cps[i] : 0;
+				operand_push(&it, SC_GLOBAL, val);
+				init_variable(&it, NULL, c + i * 4, 0);
+			}
+		}
+		free(cps);
+		get_token();
+		return;
+	}
+	if (sec)
+	{
+		n = tkstr.count;
+		if (n > size)
+			n = size;
+		memcpy(sec->data + c, tkstr.data, n);
 		get_token();
 	}
 	else
 	{
+		int i;
+		Type ct;
+		ct.t = T_CHAR;
+		ct.ref = NULL;
+		n = tkstr.count;
+		if (n > size)
+			n = size;
+		for (i = 0; i < size; i++)
+		{
+			operand_push(&ct, SC_GLOBAL, (unsigned char)(i < n ? tkstr.data[i] : 0));
+			init_variable(&ct, NULL, c + i, 0);
+		}
+		get_token();
+	}
+}
+
+static void initializer_rec(Type *type, int c, Section *sec)
+{
+	int bt = type->t & T_BTYPE;
+	if (type->t & T_ARRAY)
+	{
+		if (token == TK_CSTR)
+		{
+			initializer_string(type, c, sec);
+			return;
+		}
+		if (token == TK_BEGIN)
+		{
+			initializer_array(type, c, sec);
+			return;
+		}
+		if (sec)
+		{
+			long long cv;
+			if (try_const_expr(&cv))
+			{
+				Type it = int_type;
+				operand_push(&it, SC_GLOBAL, cv);
+				init_variable(type, sec, c, 0);
+				return;
+			}
+		}
+		if (sec && ((bt == T_STRUCT || bt == T_UNION) || bt == T_ARRAY))
+		{
+			initializer_flat(type, c, sec);
+			return;
+		}
 		assignment_expression();
 		init_variable(type, sec, c, 0);
+		return;
 	}
+	if (bt == T_STRUCT || bt == T_UNION)
+	{
+		if (token == TK_BEGIN)
+		{
+			initializer_struct(type, c, sec);
+			return;
+		}
+		if (sec)
+		{
+			initializer_flat(type, c, sec);
+			return;
+		}
+		assignment_expression();
+		init_variable(type, sec, c, 0);
+		return;
+	}
+	if (sec)
+	{
+		long long cv;
+		if (try_const_expr(&cv))
+		{
+			Type it = int_type;
+			operand_push(&it, SC_GLOBAL, cv);
+			init_variable(type, sec, c, 0);
+			return;
+		}
+	}
+	assignment_expression();
+	init_variable(type, sec, c, 0);
+}
+
+void initializer(Type *type, int c, Section *sec)
+{
+	initializer_rec(type, c, sec);
 }
 
 /***********************************************************
@@ -168,50 +680,176 @@ void initializer(Type *type, int c, Section *sec)
  *		| <KW_VOID >
  *		| <struct_specifier>
  **********************************************************/
-int type_specifier(Type *type)
-{		
-	int t,type_found;
-	Type type1;
-	t= 0;
-	type_found = 0;
-    switch(token) 
+static int token_is_typedef(int v)
+{
+	Symbol *s;
+	if (v < TK_IDENT)
+		return 0;
+	s = sym_search(v);
+	return s && ((s->r & SC_VALMASK) == SC_TYPEDEF);
+}
+
+static void skip_type_qualifiers()
+{
+	while (token == KW_CONST || token == KW_VOLATILE || token == KW_RESTRICT)
 	{
-    case KW_CHAR:
-		t = T_CHAR;
-		type_found = 1;
 		syntax_state = SNTX_SP;
 		get_token();
-		break;
-	case KW_SHORT:
-		t = T_SHORT;
-		type_found = 1;
-		syntax_state = SNTX_SP;
+	}
+}
+
+static void enum_specifier(Type *out)
+{
+	int tag, name, val, sign, nval;
+	Symbol *s;
+	out->t = T_INT;
+	out->ref = NULL;
+	get_token();
+	if (token >= TK_IDENT)
+	{
+		tag = token;
+		(void)tag;
 		get_token();
-		break;
-	case KW_VOID:
-		t = T_VOID;
-		type_found = 1;
-		syntax_state = SNTX_SP;
+	}
+	if (token == TK_BEGIN)
+	{
 		get_token();
-		break;
-	case KW_INT:
-		t = T_INT;
-		syntax_state = SNTX_SP;
-		type_found = 1;
-		get_token();
-		break;
-	case KW_STRUCT:
-		syntax_state = SNTX_SP;
-		struct_specifier(&type1);
-        type->ref = type1.ref;
-        t = T_STRUCT;
-        type_found = 1;
-		break;
-	default:		
+		val = 0;
+		while (token != TK_END && token != TK_EOF)
+		{
+			if (token < TK_IDENT)
+				expect("枚举常量名");
+			name = token;
+			get_token();
+			if (token == TK_ASSIGN)
+			{
+				get_token();
+				sign = 1;
+				if (token == TK_MINUS) { sign = -1; get_token(); }
+				else if (token == TK_PLUS) get_token();
+				if (token == TK_CINT)
+				{
+					nval = sign * tkvalue;
+					get_token();
+				}
+				else if (token >= TK_IDENT)
+				{
+					s = sym_search(token);
+					nval = s ? sign * s->c : 0;
+					get_token();
+				}
+				else
+					nval = 0;
+				val = nval;
+			}
+			sym_push(name, &int_type, SC_GLOBAL, val);
+			val++;
+			if (token == TK_COMMA)
+			{
+				get_token();
+				if (token == TK_END)
+					break;
+			}
+			else
+				break;
+		}
+		skip(TK_END);
+	}
+}
+
+int type_specifier(Type *type)
+{
+	int base = 0, saw = 0, is_long = 0;
+	Type type1;
+	type->ref = NULL;
+	for (;;)
+	{
+		if (token == KW_CONST || token == KW_VOLATILE || token == KW_RESTRICT)
+		{
+			syntax_state = SNTX_SP;
+			get_token();
+			continue;
+		}
+		if (token == KW_SIGNED || token == KW_UNSIGNED)
+		{
+			saw = 1;
+			syntax_state = SNTX_SP;
+			get_token();
+			continue;
+		}
+		if (token == KW_LONG)
+		{
+			saw = 1;
+			is_long++;
+			syntax_state = SNTX_SP;
+			get_token();
+			continue;
+		}
+		if (token == KW_INT)
+		{
+			if (!base) base = T_INT;
+			saw = 1;
+			syntax_state = SNTX_SP;
+			get_token();
+			continue;
+		}
+		if (token == KW_SHORT)
+		{
+			if (!base || base == T_INT) base = T_SHORT;
+			saw = 1;
+			syntax_state = SNTX_SP;
+			get_token();
+			continue;
+		}
+		if (token == KW_CHAR)
+		{
+			base = T_CHAR;
+			saw = 1;
+			syntax_state = SNTX_SP;
+			get_token();
+			continue;
+		}
+		if (token == KW_VOID)
+		{
+			base = T_VOID;
+			saw = 1;
+			syntax_state = SNTX_SP;
+			get_token();
+			continue;
+		}
+		if ((token == KW_STRUCT || token == KW_UNION) && !saw)
+		{
+			struct_specifier(&type1);
+			*type = type1;
+			skip_type_qualifiers();
+			return 1;
+		}
+		if (token == KW_ENUM)
+		{
+			enum_specifier(&type1);
+			*type = type1;
+			skip_type_qualifiers();
+			return 1;
+		}
+		if (token >= TK_IDENT && token_is_typedef(token) && !saw)
+		{
+			Symbol *s = sym_search(token);
+			*type = s->type;
+			syntax_state = SNTX_SP;
+			get_token();
+			skip_type_qualifiers();
+			return 1;
+		}
 		break;
 	}
-	type->t = t;
-	return type_found;
+	if (!saw)
+		return 0;
+	if (is_long)
+		type->t = T_LONG;
+	else
+		type->t = base ? base : T_INT;
+	type->ref = NULL;
+	return 1;
 }
 
 /***********************************************************
@@ -222,113 +860,178 @@ int type_specifier(Type *type)
  *	<KW_STRUCT><IDENTIFIER><TK_BEGIN><struct_declaration_list><TK_END> 
  *		| <KW_STRUCT><IDENTIFIER>
  **********************************************************/
+static int struct_decl_is_union;
+static int struct_decl_maxsize;
+
 void struct_specifier(Type *type)
 {
-    int v;
-    Symbol *s;
-    Type type1;
-	
-    get_token();	
-	v = token;
-	
-	syntax_state = SNTX_DELAY;      // 新取单词不即时输出，延迟到取出单词后根据单词类型判断输出格式
+	int is_union = (token == KW_UNION);
+	int v = 0;
+	Symbol *s = NULL;
+	Type type1;
+
 	get_token();
-	
-	if(token == TK_BEGIN)			// 适用于结构体定义
-		syntax_state = SNTX_LF_HT;
-	else if(token == TK_CLOSEPA)	// 适用于 sizeof(struct struct_name)
-		syntax_state = SNTX_NUL;
-	else							// 适用于结构变量声明
-		syntax_state = SNTX_SP;
-	syntax_indent();	
-	
-	if (v < TK_IDENT)				// 关键字不能作为结构名称
-		expect("结构体名");
-	s = struct_search(v);
-	if (!s) 
-	{		
-		type1.t = KW_STRUCT;
-		// -1表示结构体未定义
-		s = sym_push(v | SC_STRUCT, &type1, 0, -1);
-		s->r = 0;
-	} 
-	
-    type->t = T_STRUCT;
-    type->ref = s;
-    
-    if (token == TK_BEGIN) 
+	if (token >= TK_IDENT)
 	{
+		v = token;
+		get_token();
+	}
+	if (token == TK_BEGIN)
+	{
+		if (v)
+		{
+			s = struct_search(v);
+			if (!s || s->c != -1)
+			{
+				type1.t = T_STRUCT;
+				type1.ref = NULL;
+				s = sym_push(v | SC_STRUCT, &type1, 0, -1);
+				s->r = 0;
+			}
+		}
+		else
+		{
+			type1.t = T_STRUCT;
+			type1.ref = NULL;
+			s = sym_push(SC_ANOM, &type1, 0, -1);
+			s->r = 0;
+		}
+		type->t = is_union ? T_UNION : T_STRUCT;
+		type->ref = s;
 		struct_declaration_list(type);
-    }
+	}
+	else
+	{
+		if (!v)
+			error("缺少结构体名");
+		s = struct_search(v);
+		if (!s)
+		{
+			type1.t = T_STRUCT;
+			type1.ref = NULL;
+			s = sym_push(v | SC_STRUCT, &type1, 0, -1);
+			s->r = 0;
+		}
+		type->t = is_union ? T_UNION : T_STRUCT;
+		type->ref = s;
+	}
 }
 
 /***********************************************************
- * 功能:		解析结构声明符表
- * type(输出):	结构类型
- *
- * <struct_declaration_list>::=<struct_declaration>{<struct_declaration>}
+ * 功能:		解析结构/联合声明符表
  **********************************************************/
 void struct_declaration_list(Type *type)
 {
-    int maxalign, offset;
-    Symbol *s,**ps;
+	int maxalign, offset;
+	int old_union = struct_decl_is_union;
+	int old_maxsize = struct_decl_maxsize;
+	int my_union;
+	Symbol *s, **ps;
+
 	s = type->ref;
-	syntax_state = SNTX_LF_HT;   // 第一个结构体成员与'{'不写在一行
-	syntax_level++;              // 结构体成员变量声明，缩进增加一级
-	get_token();
-	if (s->c != -1)
-		error("结构体已定义");
-	maxalign = 1;
-	ps = &s->next;
-	offset = 0;
-	while (token != TK_END) 
-	{
-		struct_declaration(&maxalign, &offset,&ps);
-	}			
-	skip(TK_END);
 	syntax_state = SNTX_LF_HT;
-	
-	s->c = calc_align(offset,maxalign);//结构体大小
-	s->r = maxalign; //结构体对齐
+	syntax_level++;
+	get_token();
+	maxalign = 1;
+	offset = 0;
+	my_union = ((type->t & T_BTYPE) == T_UNION);
+	struct_decl_is_union = my_union;
+	struct_decl_maxsize = 0;
+	s->next = NULL;
+	ps = &s->next;
+	while (token != TK_END && token != TK_EOF)
+	{
+		struct_declaration(&maxalign, &offset, &ps);
+	}
+	skip(TK_END);
+	syntax_level--;
+	syntax_state = SNTX_LF_HT;
+	if (my_union)
+		s->c = calc_align(struct_decl_maxsize, maxalign);
+	else
+		s->c = calc_align(offset, maxalign);
+	s->r = maxalign;
+	struct_decl_is_union = old_union;
+	struct_decl_maxsize = old_maxsize;
 }
 
 /***********************************************************
- * 功能:				解析结构声明
- * maxalign(输入,输出):	成员最大对齐粒度
- * offset(输入,输出):	偏移量
- * ps(输出):			结构定义符号
- *
- * <struct_declaration>::=
- *		<type_specifier><struct_declarator_list><TK_SEMICOLON>
- *
- * <struct_declarator_list>::=<declarator>{<TK_COMMA><declarator>}
-**********************************************************/
+ * 功能:		解析结构/联合成员声明
+ **********************************************************/
 void struct_declaration(int *maxalign,int *offset,Symbol ***ps)
 {
-	int v, size, align;
-    Symbol *ss;
-    Type type1, btype;
-	int force_align;
-	type_specifier(&btype);
-	while (1) 
+	int v, size, align, force_align, here_off, base_off;
+	Symbol *ss, *cs, *copy;
+	Type type1, btype;
+
+	if (!type_specifier(&btype))
+		expect("<类型区分符>");
+
+	if (((btype.t & T_BTYPE) == T_STRUCT || (btype.t & T_BTYPE) == T_UNION)
+	    && token == TK_SEMICOLON)
+	{
+		Symbol *child = btype.ref;
+		size = type_size(&btype, &align);
+		if (align < 1)
+			align = 1;
+		if (align > *maxalign)
+			*maxalign = align;
+		if (struct_decl_is_union)
+		{
+			base_off = 0;
+			if (size > struct_decl_maxsize)
+				struct_decl_maxsize = size;
+		}
+		else
+		{
+			*offset = calc_align(*offset, align);
+			base_off = *offset;
+			*offset += size;
+		}
+		{
+			int first_child = 1;
+			for (cs = child ? child->next : NULL; cs != NULL; cs = cs->next)
+			{
+				copy = sym_push((cs->v & ~SC_MEMBER) | SC_MEMBER,
+				                &cs->type, 0, base_off + cs->c);
+				copy->init_skip = cs->init_skip ||
+					(((btype.t & T_BTYPE) == T_UNION) && !first_child);
+				**ps = copy;
+				*ps = &copy->next;
+				first_child = 0;
+			}
+		}
+		skip(TK_SEMICOLON);
+		return;
+	}
+
+	while (1)
 	{
 		v = 0;
 		type1 = btype;
-		declarator (&type1, &v,&force_align);
+		declarator(&type1, &v, &force_align);
 		size = type_size(&type1, &align);
-		
-		if(force_align & ALIGN_SET)
+		if (force_align & ALIGN_SET)
 			align = force_align & ~ALIGN_SET;
-		
-		*offset = calc_align(*offset,align);
-		
+		if (align < 1)
+			align = 1;
 		if (align > *maxalign)
-			*maxalign = align;                       
-		ss = sym_push(v | SC_MEMBER, &type1, 0, *offset);
-		*offset += size;
+			*maxalign = align;
+		if (struct_decl_is_union)
+		{
+			here_off = 0;
+			if (size > struct_decl_maxsize)
+				struct_decl_maxsize = size;
+		}
+		else
+		{
+			*offset = calc_align(*offset, align);
+			here_off = *offset;
+			*offset += size;
+		}
+		ss = sym_push(v | SC_MEMBER, &type1, 0, here_off);
 		**ps = ss;
 		*ps = &ss->next;
-		
 		if (token == TK_SEMICOLON || token == TK_EOF)
 			break;
 		skip(TK_COMMA);
@@ -336,7 +1039,6 @@ void struct_declaration(int *maxalign,int *offset,Symbol ***ps)
 	syntax_state = SNTX_LF_HT;
 	skip(TK_SEMICOLON);
 }
-
 
 /***********************************************************
  * 功能:				解析声明符
@@ -349,18 +1051,452 @@ void struct_declaration(int *maxalign,int *offset,Symbol ***ps)
  *
  * <pointer>::=<TK_STAR>	
  **********************************************************/
+typedef struct DeclNode
+{
+	int kind; /* 0 name, 1 ptr, 2 array, 3 func */
+	int name;
+	int n;
+	int func_call;
+	Symbol *params;
+	struct DeclNode *child;
+} DeclNode;
+
+static long long ce_expression(void);
+static int ce_failed;
+
+static long long ce_primary(void)
+{
+    long long v = 0;
+    if (ce_failed)
+        return 0;
+    if (token == TK_PLUS) { get_token(); return ce_primary(); }
+    if (token == TK_MINUS) { get_token(); return -ce_primary(); }
+    if (token == TK_TILDE) { get_token(); return ~ce_primary(); }
+    if (token == TK_NOT) { get_token(); return !ce_primary(); }
+    if (token == TK_OPENPA)
+    {
+        get_token();
+        if (is_type_specifier(token) || token == KW_TYPEDEF)
+        {
+            Type ct;
+            int sz, al;
+            if (!type_specifier(&ct)) { ce_failed = 1; return 0; }
+            if (token != TK_CLOSEPA)
+                abstract_declarator(&ct);
+            if (token != TK_CLOSEPA) { ce_failed = 1; return 0; }
+            get_token();
+            v = ce_primary();
+            if (!ce_failed && !(ct.t & T_ARRAY) && (ct.t & T_BTYPE) != T_PTR &&
+                (ct.t & T_BTYPE) != T_FUNC)
+            {
+                sz = type_size(&ct, &al);
+                if (sz == 4) v = (int)v;
+                else if (sz == 2) v = (short)v;
+                else if (sz == 1) v = (signed char)v;
+            }
+            return v;
+        }
+        v = ce_expression();
+        if (token != TK_CLOSEPA) { ce_failed = 1; return 0; }
+        get_token();
+        return v;
+    }
+    if (token == TK_CINT) { v = tkvalue64; get_token(); return v; }
+    if (token == TK_CCHAR) { v = tkvalue; get_token(); return v; }
+    if (token >= TK_IDENT)
+    {
+        Symbol *sym = sym_search(token);
+        if (sym && sym->r == SC_GLOBAL && (sym->type.t & T_BTYPE) == T_INT)
+        {
+            v = sym->c;
+            get_token();
+            return v;
+        }
+        ce_failed = 1;
+        return 0;
+    }
+    ce_failed = 1;
+    return 0;
+}
+
+static long long ce_mul(void)
+{
+    long long v = ce_primary();
+    while (!ce_failed && (token == TK_STAR || token == TK_DIVIDE || token == TK_MOD))
+    {
+        int op = token; long long r;
+        get_token();
+        r = ce_primary();
+        if (op == TK_STAR) v = v * r;
+        else if (op == TK_DIVIDE) v = r ? v / r : 0;
+        else v = r ? v % r : 0;
+    }
+    return v;
+}
+
+static long long ce_add(void)
+{
+    long long v = ce_mul();
+    while (!ce_failed && (token == TK_PLUS || token == TK_MINUS))
+    {
+        int op = token; long long r;
+        get_token();
+        r = ce_mul();
+        v = (op == TK_PLUS) ? v + r : v - r;
+    }
+    return v;
+}
+
+static long long ce_shift(void)
+{
+    long long v = ce_add();
+    while (!ce_failed && (token == TK_SHL || token == TK_SHR))
+    {
+        int op = token; long long r;
+        get_token();
+        r = ce_add();
+        v = (op == TK_SHL) ? (v << r) : (v >> r);
+    }
+    return v;
+}
+
+static long long ce_rel(void)
+{
+    long long v = ce_shift();
+    while (!ce_failed && (token == TK_LT || token == TK_GT || token == TK_LEQ || token == TK_GEQ))
+    {
+        int op = token; long long r;
+        get_token();
+        r = ce_shift();
+        if (op == TK_LT) v = v < r;
+        else if (op == TK_GT) v = v > r;
+        else if (op == TK_LEQ) v = v <= r;
+        else v = v >= r;
+    }
+    return v;
+}
+
+static long long ce_eq(void)
+{
+    long long v = ce_rel();
+    while (!ce_failed && (token == TK_EQ || token == TK_NEQ))
+    {
+        int op = token; long long r;
+        get_token();
+        r = ce_rel();
+        v = (op == TK_EQ) ? (v == r) : (v != r);
+    }
+    return v;
+}
+
+static long long ce_bitand(void)
+{
+    long long v = ce_eq();
+    while (!ce_failed && token == TK_AND)
+    {
+        get_token();
+        v = v & ce_eq();
+    }
+    return v;
+}
+
+static long long ce_bitxor(void)
+{
+    long long v = ce_bitand();
+    while (!ce_failed && token == TK_XOR)
+    {
+        get_token();
+        v = v ^ ce_bitand();
+    }
+    return v;
+}
+
+static long long ce_bitor(void)
+{
+    long long v = ce_bitxor();
+    while (!ce_failed && token == TK_OR)
+    {
+        get_token();
+        v = v | ce_bitxor();
+    }
+    return v;
+}
+
+static long long ce_expression(void)
+{
+    long long v;
+    ce_failed = 0;
+    v = ce_bitor();
+    while (!ce_failed && (token == TK_AND_AND || token == TK_OR_OR))
+    {
+        int op = token; long long r;
+        get_token();
+        r = ce_bitor();
+        v = (op == TK_AND_AND) ? (v && r) : (v || r);
+    }
+    return v;
+}
+
+static int try_const_expr(long long *out)
+{
+    long long v;
+    tok_capture_begin();
+    ce_failed = 0;
+    v = ce_expression();
+    if (!ce_failed &&
+        (token == TK_SEMICOLON || token == TK_COMMA || token == TK_END ||
+         token == TK_CLOSEBR || token == TK_CLOSEPA || token == TK_COLON))
+    {
+        tok_capture_stop();
+        *out = v;
+        return 1;
+    }
+    tok_capture_rewind();
+    return 0;
+}
+
+static DeclNode *parse_decl_node(int allow_abstract, int *force_align);
+
+static DeclNode *decl_node_new(int kind, DeclNode *child)
+{
+	DeclNode *n = (DeclNode *)mallocz(sizeof(DeclNode));
+	n->kind = kind;
+	n->child = child;
+	return n;
+}
+
+static int decl_node_name(DeclNode *n)
+{
+	if (!n)
+		return 0;
+	if (n->kind == 0)
+		return n->name;
+	return decl_node_name(n->child);
+}
+
+static void apply_decl_node(DeclNode *node, Type *base, Type *out)
+{
+	Type b;
+	Symbol *an;
+	if (!node)
+	{
+		*out = *base;
+		return;
+	}
+	switch (node->kind)
+	{
+	case 0:
+		*out = *base;
+		break;
+	case 1:
+		b = *base;
+		mk_pointer(&b);
+		apply_decl_node(node->child, &b, out);
+		break;
+	case 2:
+		b = *base;
+		an = sym_push(SC_ANOM, &b, 0, node->n);
+		b.t = T_ARRAY | T_PTR;
+		b.ref = an;
+		apply_decl_node(node->child, &b, out);
+		break;
+	case 3:
+		b = *base;
+		an = sym_push(SC_ANOM, &b, node->func_call, 0);
+		an->next = node->params;
+		b.t = T_FUNC;
+		b.ref = an;
+		apply_decl_node(node->child, &b, out);
+		break;
+	default:
+		*out = *base;
+		break;
+	}
+}
+
+static void parse_param_list(Symbol **out_params, int *fc)
+{
+	Symbol *first = NULL, **plast = &first, *s;
+	Type pt, result;
+	DeclNode *dn;
+	int n;
+
+	get_token(); /* '(' */
+	while (token != TK_CLOSEPA && token != TK_EOF)
+	{
+		if (!type_specifier(&pt))
+			error("无效类型标识符");
+		if ((pt.t & T_BTYPE) == T_VOID && token == TK_CLOSEPA)
+			break;
+		dn = parse_decl_node(1, NULL);
+		n = decl_node_name(dn);
+		apply_decl_node(dn, &pt, &result);
+		pt = result;
+		if (pt.t & T_ARRAY)
+			pt.t &= ~T_ARRAY;
+		if ((pt.t & T_BTYPE) == T_FUNC)
+			mk_pointer(&pt);
+		s = sym_push(n | SC_PARAMS, &pt, 0, 0);
+		*plast = s;
+		plast = &s->next;
+		if (token == TK_CLOSEPA)
+			break;
+		skip(TK_COMMA);
+		if (token == TK_ELLIPSIS)
+		{
+			*fc = KW_CDECL;
+			get_token();
+			break;
+		}
+	}
+	syntax_state = SNTX_DELAY;
+	skip(TK_CLOSEPA);
+	if (token == TK_BEGIN)
+		syntax_state = SNTX_LF_HT;
+	else
+		syntax_state = SNTX_NUL;
+	syntax_indent();
+	*out_params = first;
+}
+
+static DeclNode *parse_decl_node(int allow_abstract, int *force_align)
+{
+	DeclNode *node;
+	int stars = 0, fc = KW_CDECL, name = 0, n, i;
+
+	if (force_align)
+		*force_align = 1;
+	for (;;)
+	{
+		if (token == TK_STAR)
+		{
+			stars++;
+			get_token();
+			while (token == KW_CONST || token == KW_VOLATILE || token == KW_RESTRICT)
+			{
+				syntax_state = SNTX_SP;
+				get_token();
+			}
+			continue;
+		}
+		if (token == KW_CDECL || token == KW_STDCALL)
+		{
+			fc = token;
+			syntax_state = SNTX_SP;
+			get_token();
+			continue;
+		}
+		if (token == KW_CONST || token == KW_VOLATILE || token == KW_RESTRICT)
+		{
+			syntax_state = SNTX_SP;
+			get_token();
+			continue;
+		}
+		if (token == KW_ALIGN)
+		{
+			int align = 1;
+			get_token();
+			skip(TK_OPENPA);
+			if (token == TK_CINT)
+			{
+				align = tkvalue;
+				get_token();
+			}
+			skip(TK_CLOSEPA);
+			if (force_align && (align == 1 || align == 2 || align == 4))
+				*force_align = align | ALIGN_SET;
+			continue;
+		}
+		break;
+	}
+
+	if (token == TK_OPENPA)
+	{
+		get_token();
+		node = parse_decl_node(1, force_align);
+		skip(TK_CLOSEPA);
+	}
+	else if (token >= TK_IDENT)
+	{
+		name = token;
+		get_token();
+		node = decl_node_new(0, NULL);
+		node->name = name;
+	}
+	else if (allow_abstract)
+	{
+		node = decl_node_new(0, NULL);
+		node->name = 0;
+	}
+	else
+	{
+		expect("标识符");
+		node = decl_node_new(0, NULL);
+	}
+
+	while (token == TK_OPENBR || token == TK_OPENPA)
+	{
+		if (token == TK_OPENBR)
+		{
+			DeclNode *an;
+			get_token();
+			while (token == KW_CONST || token == KW_VOLATILE ||
+			       token == KW_RESTRICT || token == KW_STATIC)
+			{
+				syntax_state = SNTX_SP;
+				get_token();
+			}
+			n = -1;
+			if (token == TK_STAR)
+			{
+				get_token();
+			}
+			else if (token != TK_CLOSEBR)
+			{
+				n = (int)ce_expression();
+			}
+			skip(TK_CLOSEBR);
+			an = decl_node_new(2, node);
+			an->n = n;
+			node = an;
+		}
+		else
+		{
+			DeclNode *fn;
+			Symbol *params = NULL;
+			int pfc = fc;
+			parse_param_list(&params, &pfc);
+			fn = decl_node_new(3, node);
+			fn->params = params;
+			fn->func_call = pfc;
+			node = fn;
+			fc = KW_CDECL;
+		}
+	}
+
+	for (i = 0; i < stars; i++)
+		node = decl_node_new(1, node);
+	return node;
+}
+
 void declarator(Type *type, int *v, int *force_align)
 {
-    int fc;
-    while (token == TK_STAR) 
-	{
-        mk_pointer(type);
-		get_token();
-    }
-	function_calling_convention (&fc);
-	if(force_align)
-	struct_member_alignment(force_align);
-	direct_declarator(type,v,fc);  
+	DeclNode *node;
+	Type result;
+	node = parse_decl_node(0, force_align);
+	apply_decl_node(node, type, &result);
+	*type = result;
+	if (v)
+		*v = decl_node_name(node);
+}
+
+void abstract_declarator(Type *type)
+{
+	DeclNode *node;
+	Type result;
+	node = parse_decl_node(1, NULL);
+	apply_decl_node(node, type, &result);
+	*type = result;
 }
 
 /***********************************************************
@@ -533,15 +1669,215 @@ void parameter_type_list(Type *type,int func_call)
  *
  * <funcbody>::=<compound_statement>
  **********************************************************/
+static int peek_next_token(void)
+{
+	int nxt;
+	tok_capture_begin();
+	get_token();
+	nxt = token;
+	tok_capture_rewind();
+	return nxt;
+}
+
+typedef struct FuncLabel
+{
+	int name;
+	int defined;
+	int offset;
+	int chain;
+} FuncLabel;
+
+typedef struct SwitchCase
+{
+	int value;
+	int offset;
+} SwitchCase;
+
+typedef struct SwitchCtx
+{
+	int temp_addr;
+	int break_chain;
+	int default_off;
+	int ncases;
+	SwitchCase cases[256];
+} SwitchCtx;
+
+static FuncLabel func_labels[256];
+static int func_label_count;
+static SwitchCtx switch_stack[16];
+static int switch_depth;
+
+static void reset_func_labels(void)
+{
+	func_label_count = 0;
+	switch_depth = 0;
+}
+
+static FuncLabel *find_or_add_label(int name)
+{
+	int i;
+	for (i = 0; i < func_label_count; i++)
+		if (func_labels[i].name == name)
+			return &func_labels[i];
+	if (func_label_count >= 256)
+		error("标签数量过多");
+	func_labels[func_label_count].name = name;
+	func_labels[func_label_count].defined = 0;
+	func_labels[func_label_count].offset = 0;
+	func_labels[func_label_count].chain = 0;
+	return &func_labels[func_label_count++];
+}
+
+static void goto_statement(void)
+{
+	int name;
+	FuncLabel *l;
+	get_token();
+	if (token < TK_IDENT)
+		expect("标签名");
+	name = token;
+	get_token();
+	skip(TK_SEMICOLON);
+	l = find_or_add_label(name);
+	if (l->defined)
+		gen_jmpbackword(l->offset);
+	else
+		l->chain = gen_jmpforward(l->chain);
+}
+
+static void label_statement(int *bsym, int *csym)
+{
+	int name = token;
+	FuncLabel *l;
+	get_token(); /* name */
+	skip(TK_COLON);
+	l = find_or_add_label(name);
+	l->defined = 1;
+	l->offset = ind;
+	backpatch(l->chain, ind);
+	l->chain = 0;
+	statement(bsym, csym);
+}
+
+static int parse_case_const(void)
+{
+	int sign = 1, val = 0;
+	if (token == TK_MINUS) { sign = -1; get_token(); }
+	else if (token == TK_PLUS) get_token();
+	if (token == TK_CINT)
+	{
+		val = tkvalue;
+		get_token();
+	}
+	else if (token == TK_CCHAR)
+	{
+		val = tkvalue;
+		get_token();
+	}
+	else if (token >= TK_IDENT)
+	{
+		Symbol *s = sym_search(token);
+		if (s) val = s->c;
+		get_token();
+	}
+	else
+		val = 0;
+	return sign * val;
+}
+
+static void case_statement(int *bsym, int *csym)
+{
+	SwitchCtx *ctx;
+	int val;
+	get_token();
+	val = parse_case_const();
+	skip(TK_COLON);
+	if (switch_depth <= 0)
+		error("case 不在 switch 中");
+	ctx = &switch_stack[switch_depth - 1];
+	if (ctx->ncases < 256)
+	{
+		ctx->cases[ctx->ncases].value = val;
+		ctx->cases[ctx->ncases].offset = ind;
+		ctx->ncases++;
+	}
+	statement(bsym, csym);
+}
+
+static void default_statement(int *bsym, int *csym)
+{
+	SwitchCtx *ctx;
+	get_token();
+	skip(TK_COLON);
+	if (switch_depth <= 0)
+		error("default 不在 switch 中");
+	ctx = &switch_stack[switch_depth - 1];
+	ctx->default_off = ind;
+	statement(bsym, csym);
+}
+
+static void switch_statement(int *bsym, int *csym)
+{
+	SwitchCtx *ctx;
+	int addr, jdispatch, jbody_end, jfall = 0, i, jnot, endoff;
+	Type it = int_type;
+
+	get_token();
+	skip(TK_OPENPA);
+	expression();
+	allocate_storage(&it, SC_LOCAL, 0, 0, &addr);
+	operand_push(&it, SC_LOCAL | SC_LVAL, addr);
+	operand_swap();
+	store0_1();
+	operand_pop();
+	jdispatch = gen_jmpforward(0);
+	skip(TK_CLOSEPA);
+	if (switch_depth >= 16)
+		error("switch 嵌套过深");
+	ctx = &switch_stack[switch_depth++];
+	ctx->temp_addr = addr;
+	ctx->break_chain = 0;
+	ctx->default_off = -1;
+	ctx->ncases = 0;
+	statement(&ctx->break_chain, csym);
+	switch_depth--;
+	jbody_end = gen_jmpforward(0);
+	backpatch(jdispatch, ind);
+	for (i = 0; i < ctx->ncases; i++)
+	{
+		operand_push(&int_type, SC_LOCAL | SC_LVAL, ctx->temp_addr);
+		operand_push(&int_type, SC_GLOBAL, ctx->cases[i].value);
+		gen_op(TK_EQ);
+		jnot = gen_jcc(0);
+		gen_jmpbackword(ctx->cases[i].offset);
+		backpatch(jnot, ind);
+	}
+	if (ctx->default_off >= 0)
+		gen_jmpbackword(ctx->default_off);
+	else
+		jfall = gen_jmpforward(0);
+	endoff = ind;
+	backpatch(jbody_end, endoff);
+	backpatch(ctx->break_chain, endoff);
+	if (jfall)
+		backpatch(jfall, endoff);
+	(void)bsym;
+}
+
 void funcbody(Symbol *sym)
 {
 	ind = sec_text->data_offset;
     coffsym_add_update(sym, ind, sec_text->index,CST_FUNC,IMAGE_SYM_CLASS_EXTERNAL);
 	/* 放一匿名符号在局部符号表中 */
     sym_direct_push(&local_sym_stack, SC_ANOM, &int_type, 0);
+	reset_func_labels();
 	gen_prolog(&sym->type);
     rsym = 0;
     compound_statement(NULL,NULL); 
+	/* C99: falling off main returns 0; also clear return register for other non-void fallthrough */
+	operand_push(&int_type, SC_GLOBAL, 0);
+	load_1(REG_IRET, optop);
+	operand_pop();
 	backpatch(rsym,ind);
 	gen_epilog();
 	sec_text->data_offset = ind;
@@ -554,6 +1890,8 @@ void funcbody(Symbol *sym)
  **********************************************************/
 int is_type_specifier(int v)
 {
+	if (v >= TK_IDENT)
+		return token_is_typedef(v);
 	switch(v)
 	{
 	case KW_CHAR:		
@@ -561,6 +1899,17 @@ int is_type_specifier(int v)
 	case KW_INT:		
 	case KW_VOID:		
 	case KW_STRUCT:
+	case KW_UNION:
+	case KW_ENUM:
+	case KW_SIGNED:
+	case KW_UNSIGNED:
+	case KW_LONG:
+	case KW_TYPEDEF:
+	case KW_STATIC:
+	case KW_EXTERN:
+	case KW_CONST:
+	case KW_VOLATILE:
+	case KW_RESTRICT:
 		return 1;
 	default:
 		break;
@@ -609,8 +1958,23 @@ void statement(int *bsym, int *csym)
 	case KW_DO:
 		do_statement(bsym,csym);
 		break;
+	case KW_GOTO:
+		goto_statement();
+		break;
+	case KW_SWITCH:
+		switch_statement(bsym,csym);
+		break;
+	case KW_CASE:
+		case_statement(bsym,csym);
+		break;
+	case KW_DEFAULT:
+		default_statement(bsym,csym);
+		break;
 	default:
-		expression_statement();
+		if (token >= TK_IDENT && peek_next_token() == TK_COLON)
+			label_statement(bsym, csym);
+		else
+			expression_statement();
 		break;
 	}	
 }
@@ -630,13 +1994,12 @@ void compound_statement(int *bsym, int *csym)
 	syntax_level++;						// 复合语句，缩进增加一级
 	
 	get_token();
-	while(is_type_specifier(token))
-	{
-		external_declaration(SC_LOCAL);
-	}
 	while (token != TK_END) 
 	{		
-		statement(bsym, csym);
+		if (is_type_specifier(token))
+			external_declaration(SC_LOCAL);
+		else
+			statement(bsym, csym);
 	}		
 	sym_pop(&local_sym_stack, s);
 	syntax_state = SNTX_LF_HT;
@@ -863,6 +2226,47 @@ void expression()
 
 
 /***********************************************************
+ * 功能:	解析条件运算符表达式
+ *
+ * <conditional_expression>::=<logical_or_expression>
+ *   [<TK_QUESTION><expression><TK_COLON><conditional_expression>]
+ **********************************************************/
+void conditional_expression()
+{
+    Type result;
+    int jfalse, jend, addr;
+    logical_or_expression();
+    if (token != TK_QUESTION)
+        return;
+    jfalse = gen_jcc(0);
+    get_token();
+    expression();
+    result = optop->type;
+    if (result.t & T_ARRAY) {
+        Type ptype;
+        ptype = result;
+        ptype.t = T_PTR;
+        mk_pointer(&ptype);
+        result = ptype;
+    }
+    allocate_storage(&result, SC_LOCAL, 0, 0, &addr);
+    operand_push(&result, SC_LOCAL | SC_LVAL, addr);
+    operand_swap();
+    store0_1();
+    operand_pop();
+    jend = gen_jmpforward(0);
+    backpatch(jfalse, ind);
+    skip(TK_COLON);
+    conditional_expression();
+    operand_push(&result, SC_LOCAL | SC_LVAL, addr);
+    operand_swap();
+    store0_1();
+    operand_pop();
+    backpatch(jend, ind);
+    operand_push(&result, SC_LOCAL | SC_LVAL, addr);
+}
+
+/***********************************************************
  * 功能:	解析赋值表达式
  *
  * <assignment_expression>::= <equality_expression>
@@ -872,7 +2276,7 @@ void expression()
 void assignment_expression()
 {
     int base_op = -1;
-    logical_or_expression();
+    conditional_expression();
     switch (token)
     {
     case TK_ADDEQ: base_op = TK_PLUS; break;
@@ -912,29 +2316,72 @@ void assignment_expression()
  *		{<TK_EQ> <relational_expression>
  *		|<TK_NEQ><relational_expression>}
  **********************************************************/
+static void short_circuit_op(int is_or)
+{
+    int addr, jskip, jend;
+    Type it = int_type;
+    /* current lhs on optop: normalize to 0/1 */
+    operand_push(&it, SC_GLOBAL, 0);
+    gen_op(TK_NEQ);
+    allocate_storage(&it, SC_LOCAL, 0, 0, &addr);
+    if (is_or) {
+        /* jump to true-result when lhs != 0: invert then gen_jcc */
+        operand_push(&it, SC_GLOBAL, 0);
+        gen_op(TK_EQ);
+        jskip = gen_jcc(0);
+        get_token();
+        logical_and_expression();
+        operand_push(&it, SC_GLOBAL, 0);
+        gen_op(TK_NEQ);
+        operand_push(&it, SC_LOCAL | SC_LVAL, addr);
+        operand_swap();
+        store0_1();
+        operand_pop();
+        jend = gen_jmpforward(0);
+        backpatch(jskip, ind);
+        operand_push(&it, SC_GLOBAL, 1);
+        operand_push(&it, SC_LOCAL | SC_LVAL, addr);
+        operand_swap();
+        store0_1();
+        operand_pop();
+        backpatch(jend, ind);
+    } else {
+        jskip = gen_jcc(0);
+        get_token();
+        bitwise_or_expression();
+        operand_push(&it, SC_GLOBAL, 0);
+        gen_op(TK_NEQ);
+        operand_push(&it, SC_LOCAL | SC_LVAL, addr);
+        operand_swap();
+        store0_1();
+        operand_pop();
+        jend = gen_jmpforward(0);
+        backpatch(jskip, ind);
+        operand_push(&it, SC_GLOBAL, 0);
+        operand_push(&it, SC_LOCAL | SC_LVAL, addr);
+        operand_swap();
+        store0_1();
+        operand_pop();
+        backpatch(jend, ind);
+    }
+    operand_push(&it, SC_LOCAL | SC_LVAL, addr);
+}
+
 void logical_or_expression()
 {
-    int t;
     logical_and_expression();
     while (token == TK_OR_OR)
     {
-        t = token;
-        get_token();
-        logical_and_expression();
-        gen_op(t);
+        short_circuit_op(1);
     }
 }
 
 void logical_and_expression()
 {
-    int t;
     bitwise_or_expression();
     while (token == TK_AND_AND)
     {
-        t = token;
-        get_token();
-        bitwise_or_expression();
-        gen_op(t);
+        short_circuit_op(0);
     }
 }
 
@@ -1150,15 +2597,41 @@ void sizeof_expression()
 {
 	int align, size;
 	Type type;
-	
+	int is_type = 0;
+
 	get_token();
-	skip(TK_OPENPA);
-	type_specifier(&type);
-	skip(TK_CLOSEPA);
+	if (token == TK_OPENPA)
+	{
+		get_token();
+		if (is_type_specifier(token) || token == KW_TYPEDEF || token == KW_CONST ||
+		    token == KW_VOLATILE || token == KW_RESTRICT || token == KW_SIGNED ||
+		    token == KW_UNSIGNED || token == KW_LONG)
+		{
+			type_specifier(&type);
+			if (token != TK_CLOSEPA)
+				abstract_declarator(&type);
+			skip(TK_CLOSEPA);
+			is_type = 1;
+		}
+		else
+		{
+			expression();
+			type = optop->type;
+			operand_pop();
+			skip(TK_CLOSEPA);
+		}
+	}
+	else
+	{
+		unary_expression();
+		type = optop->type;
+		operand_pop();
+	}
 
 	size = type_size(&type, &align);
 	if (size < 0)
 		error("sizeof计算类型尺寸失败");
+	(void)is_type;
 	operand_push(&int_type, SC_GLOBAL, size);	
 }
 
@@ -1184,7 +2657,8 @@ void postfix_expression()
                 indirection();
             cancel_lvalue();
             get_token();
-            if ((optop->type.t & T_BTYPE) != T_STRUCT)
+            if ((optop->type.t & T_BTYPE) != T_STRUCT &&
+                (optop->type.t & T_BTYPE) != T_UNION)
                 expect("结构体变量");
             s = optop->type.ref;
             token |= SC_MEMBER;
@@ -1251,6 +2725,9 @@ void primary_expression()
 	switch(token) 
 	{
     case TK_CINT: 
+        operand_push(&int_type, SC_GLOBAL, tkvalue64);
+		get_token();
+        break;
     case TK_CCHAR:
         operand_push(&int_type, SC_GLOBAL, tkvalue);
 		get_token();
@@ -1266,8 +2743,24 @@ void primary_expression()
         break;
 	case TK_OPENPA:
 		get_token();
-		expression();
-		skip(TK_CLOSEPA);
+		if (is_type_specifier(token))
+		{
+			Type ct;
+			type_specifier(&ct);
+			if (token != TK_CLOSEPA)
+				abstract_declarator(&ct);
+			skip(TK_CLOSEPA);
+			unary_expression();
+			if (optop->r & SC_LVAL)
+				load_1(REG_ANY, optop);
+			optop->type = ct;
+			optop->r &= ~SC_LVAL;
+		}
+		else
+		{
+			expression();
+			skip(TK_CLOSEPA);
+		}
 		break;
 	default:
 		 t = token;		
@@ -1306,7 +2799,16 @@ void argument_expression_list()
 	Operand ret;
 	Symbol *s,*sa;
 	int nb_args;
-	s = optop->type.ref;
+	if ((optop->type.t & T_BTYPE) == T_FUNC)
+		s = optop->type.ref;
+	else if ((optop->type.t & T_BTYPE) == T_PTR &&
+	         (pointed_type(&optop->type)->t & T_BTYPE) == T_FUNC)
+		s = pointed_type(&optop->type)->ref;
+	else
+	{
+		error("调用目标不是函数");
+		s = NULL;
+	}
 	get_token();
 	sa = s->next; 
 	nb_args = 0;
@@ -1331,7 +2833,12 @@ void argument_expression_list()
 	skip(TK_CLOSEPA);
 	gen_invoke(nb_args);
 
+#if defined(SCC_TARGET_MACHO) || defined(SCC_TARGET_ELF)
+	operand_push(&ret.type, SC_TEMP, 0);
+	macho_capture_return(optop);
+#else
 	operand_push(&ret.type, ret.r, ret.value);
+#endif
 }
 
 /***********************************************************

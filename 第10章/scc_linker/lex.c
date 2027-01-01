@@ -4,8 +4,10 @@
 TkWord* tk_hashtable[MAXKEY];	// 单词哈希表
 DynArray tktable;				// 单词表中放置标识符，包括变量名,函数名,结构定义名
 DynString tkstr;				// 单词字符串
+int tkstr_wide;
 DynString sourcestr;			// 单词源码字符串
-int tkvalue;					// 单词值(单词为整型常量)
+int tkvalue;
+long long tkvalue64;					// 单词值(单词为整型常量)
 char ch;						// 当前取到的源码字符
 int token;						// 单词编码
 int line_num;					// 行号
@@ -132,24 +134,47 @@ void parse_identifier()
  **********************************************************/
 void parse_num()
 {
+	int base = 10;
+	unsigned long long val = 0;
+	char *q;
+
 	dynstring_reset(&tkstr);
-	dynstring_reset(&sourcestr);		
-	do{
-		dynstring_chcat(&tkstr,ch);
-		dynstring_chcat(&sourcestr,ch);
-		getch();
-	}while (is_digit(ch));
-	if(ch=='.')
+	dynstring_reset(&sourcestr);
+	/* 收集整数字面量及后缀 */
+	while (is_digit(ch) || (ch >= 'a' && ch <= 'z') ||
+	       (ch >= 'A' && ch <= 'Z') || ch == '.')
 	{
-		do{
-			dynstring_chcat(&tkstr,ch);
-			dynstring_chcat(&sourcestr,ch);
-			getch();
-		}while (is_digit(ch));	
+		dynstring_chcat(&tkstr, ch);
+		dynstring_chcat(&sourcestr, ch);
+		getch();
 	}
-	dynstring_chcat(&tkstr,'\0');
-	dynstring_chcat(&sourcestr,'\0');
-	tkvalue = atoi(tkstr.data);
+	dynstring_chcat(&tkstr, '\0');
+	dynstring_chcat(&sourcestr, '\0');
+	q = tkstr.data;
+	if (q[0] == '0' && (q[1] == 'x' || q[1] == 'X'))
+	{
+		base = 16;
+		q += 2;
+	}
+	else if (q[0] == '0' && q[1] != '\0')
+		base = 8;
+	while (*q)
+	{
+		int d;
+		if (*q >= '0' && *q <= '9') d = *q - '0';
+		else if (*q >= 'a' && *q <= 'f') d = *q - 'a' + 10;
+		else if (*q >= 'A' && *q <= 'F') d = *q - 'A' + 10;
+		else break;
+		if (d >= base)
+			break;
+		val = val * base + d;
+		q++;
+	}
+	tkvalue = (int)val;
+	if (strchr(q, 'l') || strchr(q, 'L'))
+		tkvalue64 = (long long)val;
+	else
+		tkvalue64 = (long long)(int)val;
 }
 
 /***********************************************************
@@ -164,78 +189,88 @@ void parse_num()
 			字符串常量界符标识为双引号(")
  **********************************************************/
 void parse_string(char sep)
-{	
+{
 	char c;
+	tkstr_wide = 0;
 	dynstring_reset(&tkstr);
 	dynstring_reset(&sourcestr);
-	dynstring_chcat(&sourcestr,sep);
+	dynstring_chcat(&sourcestr, sep);
 	getch();
-	for(;;)
+	for (;;)
 	{
-		if(ch == sep)
+		if (ch == sep || ch == EOF)
 			break;
-		else if(ch == '\\')
+		if (ch == '\\')
 		{
-			dynstring_chcat(&sourcestr,ch);
-	        getch();
-			switch(ch) // 解析转义字符
+			dynstring_chcat(&sourcestr, ch);
+			getch();
+			if (ch >= '0' && ch <= '7')
 			{
-			case '0':
-				c = '\0';
-                break; 
-			case 'a':
-				c = '\a';
-                break;
-            case 'b':
-                c = '\b';
-                break;
-			case 't':
-                c = '\t';
-                break;
-            case 'n':
-                c = '\n';
-                break;
-            case 'v':
-                c = '\v';
-                break;
-            case 'f':
-                c = '\f';
-                break;
-            case 'r':
-                c = '\r';
-                break;
-            case '\"':
-				c = '\"';
-                break;	
-			case '\'':
-				c = '\'';
-				break;
-            case '\\': 
-				c = '\\';
-				break;
-           default:
-				    c = ch;
-                if (c >= '!' && c <= '~')
-                    warning("非法转义字符: \'\\%c\'", c); // 33-126 0x21-0x7E可显示字符部分
-                else
-                    warning("非法转义字符: \'\\0x%x\'", c); 
-                break;
+				int val = 0, n = 0;
+				while (n < 3 && ch >= '0' && ch <= '7')
+				{
+					val = val * 8 + (ch - '0');
+					dynstring_chcat(&sourcestr, ch);
+					getch();
+					n++;
+				}
+				c = (char)val;
+				dynstring_chcat(&tkstr, c);
+				continue;
 			}
-			dynstring_chcat(&tkstr,c);
-			dynstring_chcat(&sourcestr,ch);
+			if (ch == 'x')
+			{
+				int val = 0, got = 0;
+				dynstring_chcat(&sourcestr, ch);
+				getch();
+				for (;;)
+				{
+					int d;
+					if (ch >= '0' && ch <= '9') d = ch - '0';
+					else if (ch >= 'a' && ch <= 'f') d = ch - 'a' + 10;
+					else if (ch >= 'A' && ch <= 'F') d = ch - 'A' + 10;
+					else break;
+					val = val * 16 + d;
+					dynstring_chcat(&sourcestr, ch);
+					getch();
+					got++;
+				}
+				c = (char)val;
+				dynstring_chcat(&tkstr, c);
+				(void)got;
+				continue;
+			}
+			dynstring_chcat(&sourcestr, ch);
+			switch (ch)
+			{
+			case 'a': c = '\a'; break;
+			case 'b': c = '\b'; break;
+			case 't': c = '\t'; break;
+			case 'n': c = '\n'; break;
+			case 'v': c = '\v'; break;
+			case 'f': c = '\f'; break;
+			case 'r': c = '\r'; break;
+			case '\"': c = '\"'; break;
+			case '\'': c = '\''; break;
+			case '\\': c = '\\'; break;
+			case '?': c = '?'; break;
+			default:
+				c = ch;
+				break;
+			}
+			dynstring_chcat(&tkstr, c);
 			getch();
 		}
 		else
 		{
-			dynstring_chcat(&tkstr,ch);
-			dynstring_chcat(&sourcestr,ch);
+			dynstring_chcat(&tkstr, ch);
+			dynstring_chcat(&sourcestr, ch);
 			getch();
 		}
-
 	}
-	dynstring_chcat(&tkstr,'\0');
-	dynstring_chcat(&sourcestr,sep);
-	dynstring_chcat(&sourcestr,'\0');
+	dynstring_chcat(&tkstr, '\0');
+	dynstring_chcat(&sourcestr, sep);
+	dynstring_chcat(&sourcestr, '\0');
 	getch();
 }
 
@@ -320,6 +355,8 @@ void init_lex()
 	{TK_XOREQ,	NULL,	"^=",	NULL,	NULL},
 	{TK_SHLEQ,	NULL,	"<<=",	NULL,	NULL},
 	{TK_SHREQ,	NULL,	">>=",	NULL,	NULL},
+	{TK_QUESTION,	NULL,	"?",	NULL,	NULL},
+	{TK_COLON,	NULL,	":",	NULL,	NULL},
 	{TK_EOF,		NULL,	 "End_Of_File",	NULL,	NULL},
                      	     	     
 	{TK_CINT,		NULL,	 	"整型常量",	NULL,	NULL},        
@@ -344,6 +381,21 @@ void init_lex()
 	{KW_ALIGN,		NULL,		"__align",	NULL,	NULL},
 	{KW_CDECL,		NULL,		"__cdecl",	NULL,	NULL},
 	{KW_STDCALL,	NULL,		"__stdcall",	NULL,	NULL},
+	{KW_TYPEDEF,	NULL,		"typedef",	NULL,	NULL},
+	{KW_STATIC,	NULL,		"static",	NULL,	NULL},
+	{KW_EXTERN,	NULL,		"extern",	NULL,	NULL},
+	{KW_ENUM,	NULL,		"enum",	NULL,	NULL},
+	{KW_UNION,	NULL,		"union",	NULL,	NULL},
+	{KW_CONST,	NULL,		"const",	NULL,	NULL},
+	{KW_VOLATILE,	NULL,		"volatile",	NULL,	NULL},
+	{KW_RESTRICT,	NULL,		"restrict",	NULL,	NULL},
+	{KW_SIGNED,	NULL,		"signed",	NULL,	NULL},
+	{KW_UNSIGNED,	NULL,		"unsigned",	NULL,	NULL},
+	{KW_LONG,	NULL,		"long",	NULL,	NULL},
+	{KW_GOTO,	NULL,		"goto",	NULL,	NULL},
+	{KW_SWITCH,	NULL,		"switch",	NULL,	NULL},
+	{KW_CASE,	NULL,		"case",	NULL,	NULL},
+	{KW_DEFAULT,	NULL,		"default",	NULL,	NULL},
 	{0,				NULL,	NULL,	NULL,		NULL}
 	};
 
@@ -503,8 +555,148 @@ void parse_comment()
 /***********************************************************
  *  功能:	取单词
  **********************************************************/
+
+typedef struct SavedToken
+{
+	int code;
+	int value;
+	long long value64;
+	char *data;
+	int count;
+	int wide;
+} SavedToken;
+
+static SavedToken *cap_tokens;
+static int cap_n, cap_cap;
+static int cap_active;
+typedef struct PlayFrame { SavedToken *tokens; int n, pos; } PlayFrame;
+static PlayFrame play_frames[16];
+static int play_sp;
+
+static SavedToken cap_clone_token(SavedToken *src)
+{
+    SavedToken d;
+    d = *src;
+    if (src->data) {
+        d.data = (char *)malloc(src->count + 1);
+        if (!d.data) error("内存分配失败");
+        memcpy(d.data, src->data, src->count);
+        d.data[src->count] = 0;
+    }
+    return d;
+}
+
+static void cap_record_current(void)
+{
+	SavedToken *st;
+	if (cap_n >= cap_cap)
+	{
+		cap_cap = cap_cap ? cap_cap * 2 : 32;
+		cap_tokens = (SavedToken *)realloc(cap_tokens, cap_cap * sizeof(SavedToken));
+		if (!cap_tokens)
+			error("内存分配失败");
+	}
+	st = &cap_tokens[cap_n++];
+	st->code = token;
+	st->value = tkvalue;
+	st->value64 = tkvalue64;
+	st->data = NULL;
+	st->count = 0;
+	st->wide = tkstr_wide;
+	if (token == TK_CSTR || token == TK_CCHAR)
+	{
+		st->count = tkstr.count;
+		st->data = (char *)malloc(st->count + 1);
+		if (!st->data)
+			error("内存分配失败");
+		memcpy(st->data, tkstr.data, st->count);
+		st->data[st->count] = 0;
+	}
+}
+
+static void cap_restore_token(SavedToken *st)
+{
+	int i;
+	token = st->code;
+	tkvalue = st->value;
+	tkvalue64 = st->value64;
+	tkstr_wide = st->wide;
+	if (st->data)
+	{
+		dynstring_reset(&tkstr);
+		for (i = 0; i < st->count; i++)
+			dynstring_chcat(&tkstr, (unsigned char)st->data[i]);
+	}
+}
+
+void tok_capture_begin(void)
+{
+	int i;
+	for (i = 0; i < cap_n; i++)
+		free(cap_tokens[i].data);
+	cap_n = 0;
+	cap_active = 1;
+	cap_record_current();
+}
+
+void tok_capture_stop(void)
+{
+	cap_active = 0;
+}
+
+void tok_capture_rewind(void)
+{
+	int i;
+	cap_active = 0;
+	if (cap_n <= 0)
+		return;
+	if (play_sp >= 16) {
+		/* discard oldest? should not happen for this grammar */
+		for (i = 0; i < play_frames[0].n; i++) free(play_frames[0].tokens[i].data);
+		free(play_frames[0].tokens);
+		memmove(&play_frames[0], &play_frames[1], sizeof(PlayFrame) * (play_sp - 1));
+		play_sp--;
+	}
+	{
+		SavedToken *copy = (SavedToken *)malloc(sizeof(SavedToken) * cap_n);
+		if (!copy) error("内存分配失败");
+		for (i = 0; i < cap_n; i++)
+			copy[i] = cap_clone_token(&cap_tokens[i]);
+		play_frames[play_sp].tokens = copy;
+		play_frames[play_sp].n = cap_n;
+		play_frames[play_sp].pos = 1;
+		play_sp++;
+	}
+	cap_restore_token(&cap_tokens[0]);
+}
+
+int tok_capture_count(void) { return cap_n; }
+int tok_capture_code(int i) { return (i >= 0 && i < cap_n) ? cap_tokens[i].code : TK_EOF; }
+int tok_capture_value(int i) { return (i >= 0 && i < cap_n) ? cap_tokens[i].value : 0; }
+int tok_capture_strcount(int i) { return (i >= 0 && i < cap_n) ? cap_tokens[i].count : 0; }
+int tok_capture_wide(int i) { return (i >= 0 && i < cap_n) ? cap_tokens[i].wide : 0; }
+
 void get_token()
 {
+	while (play_sp > 0)
+	{
+		PlayFrame *fr = &play_frames[play_sp - 1];
+		if (fr->pos < fr->n)
+		{
+			cap_restore_token(&fr->tokens[fr->pos++]);
+			if (cap_active)
+				cap_record_current();
+			syntax_indent();
+			return;
+		}
+		{
+			int i;
+			for (i = 0; i < fr->n; i++)
+				free(fr->tokens[i].data);
+			free(fr->tokens);
+		}
+		play_sp--;
+	}
 	preprocess();
 	switch(ch) 
 	{
@@ -520,6 +712,17 @@ void get_token()
 		{
 			TkWord* tp;
 			parse_identifier();
+			if (tkstr.data[0] == 'L' && tkstr.data[1] == '\0' &&
+			    (ch == '\'' || ch == '"'))
+			{
+				char quote = ch;
+				parse_string(ch);
+				tkstr_wide = 1;
+				token = (quote == '\'') ? TK_CCHAR : TK_CSTR;
+				if (token == TK_CCHAR)
+					tkvalue = *(char *)tkstr.data;
+				break;
+			}
 			tp = tkword_insert(tkstr.data);
 			token = tp->tkcode;
 			break;
@@ -672,6 +875,14 @@ void get_token()
 		token = TK_OPENPA;
 		getch();
 		break;
+	case '?':
+		token = TK_QUESTION;
+		getch();
+		break;
+	case ':':
+		token = TK_COLON;
+		getch();
+		break;
 	case '*':
 		getch();
 		if(ch == '=') { token = TK_MULEQ; getch(); }
@@ -696,6 +907,8 @@ void get_token()
 		getch();
         break;
     }
+	if (cap_active)
+		cap_record_current();
 	syntax_indent();
 }
 

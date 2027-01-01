@@ -85,6 +85,8 @@ enum e_TokenCode
 	TK_XOREQ,		// ^=
 	TK_SHLEQ,		// <<=
 	TK_SHREQ,		// >>=
+	TK_QUESTION,	// ?
+	TK_COLON,		// :
 	TK_EOF,			// 文件结束符
 
     /* 常量 */
@@ -111,6 +113,21 @@ enum e_TokenCode
     KW_ALIGN,		// __align关键字	
     KW_CDECL,		// __cdecl关键字 standard c call
 	KW_STDCALL,     // __stdcall关键字 pascal c call
+	KW_TYPEDEF,
+	KW_STATIC,
+	KW_EXTERN,
+	KW_ENUM,
+	KW_UNION,
+	KW_CONST,
+	KW_VOLATILE,
+	KW_RESTRICT,
+	KW_SIGNED,
+	KW_UNSIGNED,
+	KW_LONG,
+	KW_GOTO,
+	KW_SWITCH,
+	KW_CASE,
+	KW_DEFAULT,
 
 	/* 标识符 */
 	TK_IDENT
@@ -150,6 +167,14 @@ void parse_string(char sep);
 void parse_comment();
 void get_token();
 char *get_tkstr(int v);
+void tok_capture_begin(void);
+void tok_capture_rewind(void);
+void tok_capture_stop(void);
+int tok_capture_count(void);
+int tok_capture_code(int i);
+int tok_capture_value(int i);
+int tok_capture_strcount(int i);
+int tok_capture_wide(int i);
 void init_lex();
 FILE *preprocess_open(const char *fname);
 void test_lex();
@@ -213,6 +238,8 @@ typedef struct Symbol
     Type type;					// 符号类型
     struct Symbol *next;		// 关联的其它符号，结构体定义关联成员变量符号，函数定义关联参数符号
     struct Symbol *prev_tok;	// 指向前一定义的同名符号
+    int is_undef;               // extern 声明尚未定义
+    int init_skip;              // 匿名联合体非首成员：仅参与成员查找，不参与顺序初始化
 } Symbol;
 
 extern Type char_pointer_type, int_type,default_func_type;
@@ -250,6 +277,7 @@ enum e_StorageClass
 	SC_LLOCAL =   0x00f2,       // 寄存器溢出存放栈中
 	SC_CMP    =   0x00f3,       // 使用标志寄存器
 	SC_TEMP   =   0x00f4,       // Mach-O 后端：值位于临时槽
+	SC_TYPEDEF=   0x00f5,       // typedef 名称
 	SC_VALMASK=   0x00ff,       // 存储类型掩             
 	SC_LVAL   =   0x0100,       // 左值       
 	SC_SYM    =   0x0200,       // 符号	
@@ -271,6 +299,8 @@ enum e_TypeCode
 	T_PTR    =  4,			// 指针                          
 	T_FUNC   =  5,			// 函数                    
 	T_STRUCT =  6,			// 结构体 
+	T_UNION  =  7,			// 联合体
+	T_LONG   =  8,			// 64 位整数
 	
 	T_BTYPE  =  0x000f,		// 基本类型掩码          
 	T_ARRAY  =  0x0010,		// 数组
@@ -290,6 +320,7 @@ void struct_specifier(Type *type);
 void struct_declaration_list(Type *type);
 void struct_declaration(int *maxalign,int *offset,Symbol ***ps);
 void declarator(Type *type, int *v,int *force_align);
+void abstract_declarator(Type *type);
 void function_calling_convention (int *fc);
 void struct_member_alignment(int *force_align);
 void direct_declarator(Type *type,int *v,int func_call);
@@ -325,6 +356,7 @@ void argument_expression_list();
 void postfix_expression();
 void primary_expression();
 void sizeof_expression();
+void conditional_expression();
 void syntax_indent();
 /*******************************grammar.h end****************************/
 
@@ -339,12 +371,14 @@ enum e_OutType
 };
                                  
 extern DynString tkstr;
+extern int tkstr_wide;
 extern DynArray sections;
 extern FILE *fin;
 extern char ch;
 extern char *filename;
 extern int token;
 extern int tkvalue;
+extern long long tkvalue64;
 extern int line_num;
 extern int output_type;
 int elf_hash(char *name);
@@ -476,15 +510,15 @@ typedef struct Operand
 {
     Type type;			    // 数据类型
     unsigned short r;       // 寄存器或存储类型
-    int value;              // 常量值，适用于SC_GLOBAL
+    long long value;        // 常量值，适用于SC_GLOBAL
     struct Symbol *sym;     // 符号，适用于(SC_SYM | SC_GLOBAL)
     int slot;               // Mach-O 后端临时槽位编号
 } Operand;
 
-void operand_push(Type *type, int r, int value);
+void operand_push(Type *type, int r, long long value);
 void operand_pop();
 void operand_swap();
-void operand_assign(Operand *opd, int t, int r, int v);
+void operand_assign(Operand *opd, int t, int r, long long v);
 void macho_release_operand_slot(Operand *opd);
 void macho_capture_operand(Operand *opd);
 void gen_push_lvalue_value(void);
@@ -541,6 +575,7 @@ int allocate_reg(int rc);
 void gen_invoke(int nb_args);
 void gen_op(int op);
 int load_1(int rc, Operand *opd);
+void macho_capture_return(Operand *opd);
 void store0_1();
 int gen_jcc(int t);
 void gen_prolog(Type *func_type);

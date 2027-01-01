@@ -253,8 +253,12 @@ void coffreloc_add_addend(Section *sec, Symbol *sym, int offset, char type, int 
 	char *name;
 	if (!sym->c) 
 		coffsym_add_update(sym, 0,IMAGE_SYM_UNDEFINED, CST_FUNC, IMAGE_SYM_CLASS_EXTERNAL);
-	name = ((TkWord*)tktable.data[sym->v])->spelling;
-	cfsym = coffsym_search(sec_symtab,name);
+	if (sym->c)
+		cfsym = sym->c;
+	else {
+		name = ((TkWord*)tktable.data[sym->v])->spelling;
+		cfsym = coffsym_search(sec_symtab,name);
+	}
     coffreloc_direct_add(offset, cfsym, sec->index,type);
     ((CoffReloc *)(sec_rel->data + sec_rel->data_offset - sizeof(CoffReloc)))->addend = addend;
 }
