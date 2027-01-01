@@ -40,10 +40,16 @@ set(SCC_BACKEND_SOURCES
     "${SCC_SOURCE_DIR}/gencode.c"
     "${SCC_SOURCE_DIR}/outpe.c"
 )
+option(SCC_TARGET_ELF "Build SCC with native Linux ELF64 object output" OFF)
 if(APPLE)
     set(SCC_BACKEND_SOURCES
         "${SCC_SOURCE_DIR}/gencode_macho.c"
         "${SCC_SOURCE_DIR}/outmacho.c"
+    )
+elseif(SCC_TARGET_ELF)
+    set(SCC_BACKEND_SOURCES
+        "${SCC_SOURCE_DIR}/gencode_macho.c"
+        "${SCC_SOURCE_DIR}/outelf.c"
     )
 endif()
 
@@ -63,6 +69,8 @@ add_executable(scc
 target_include_directories(scc PRIVATE "${SCC_SOURCE_DIR}")
 if(APPLE)
     target_compile_definitions(scc PRIVATE SCC_TARGET_MACHO=1)
+elseif(SCC_TARGET_ELF)
+    target_compile_definitions(scc PRIVATE SCC_TARGET_ELF=1)
 endif()
 scc_apply_compile_options(scc)
 

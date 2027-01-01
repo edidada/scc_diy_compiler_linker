@@ -871,7 +871,7 @@ void expression()
 //这里有左递归，可以提取公因子
 void assignment_expression()
 {
-    int base_op = 0;
+    int base_op = -1;
     logical_or_expression();
     switch (token)
     {
@@ -894,7 +894,7 @@ void assignment_expression()
         assignment_expression();
         store0_1();
     }
-    else if (base_op)
+    else if (base_op >= 0)
     {
         check_lvalue();
         gen_push_lvalue_value();

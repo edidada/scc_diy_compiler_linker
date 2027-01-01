@@ -206,13 +206,17 @@ int main(int argc, char ** argv)
 			load_obj_file(filename);
 	}
 	if(output_type == OUTPUT_OBJ)
-#ifdef SCC_TARGET_MACHO
+#if defined(SCC_TARGET_ELF)
+		elf_output_object(outfile);
+#elif defined(SCC_TARGET_MACHO)
 		macho_output_object(outfile);
 #else
 		write_obj(outfile);
 #endif
 	else
-#ifdef SCC_TARGET_MACHO
+#if defined(SCC_TARGET_ELF)
+		elf_output_file(outfile);
+#elif defined(SCC_TARGET_MACHO)
 		macho_output_file(outfile);
 #else
 		pe_output_file(outfile);

@@ -456,6 +456,8 @@ void coffreloc_add(Section *sec, Symbol *sym, int offset, char type);
 void coffreloc_add_addend(Section *sec, Symbol *sym, int offset, char type, int addend);
 int macho_output_file(char *filename);
 int macho_output_object(char *filename);
+int elf_output_object(char *filename);
+int elf_output_file(char *filename);
 #define SCC_RELOC_PCREL32 1
 #define SCC_RELOC_ABS64   2
 #define SCC_RELOC_GOTPCREL 3

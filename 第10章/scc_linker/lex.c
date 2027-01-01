@@ -377,10 +377,60 @@ void skip_white_space()
 /***********************************************************
  *  功能:	预处理，忽略分隔符及注释
  **********************************************************/
+/* 跳过当前行剩余字符（处理 CRLF 与行号） */
+static void skip_directive_line()
+{
+	while(ch != EOF && ch != '\r' && ch != '\n')
+		getch();
+	if(ch == '\r')
+	{
+		getch();
+		if(ch == '\n')
+		{
+			line_num++;
+			getch();
+		}
+	}
+	else if(ch == '\n')
+	{
+		line_num++;
+		getch();
+	}
+}
+
+/* 最小预处理指令入口：当前支持忽略 #include 行，
+ * 其它指令给出明确错误，避免静默改变程序语义。 */
+static void handle_directive()
+{
+	char word[64];
+	int n = 0;
+	getch(); /* 跳过 '#' */
+	while(ch == ' ' || ch == '\t')
+		getch();
+	while((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_')
+	{
+		if(n < (int)sizeof(word) - 1)
+			word[n++] = (char)ch;
+		getch();
+	}
+	word[n] = '\0';
+	if(strcmp(word, "include") == 0)
+	{
+		skip_directive_line();
+		return;
+	}
+	error("暂不支持的预处理指令:#%s", word);
+}
+
 void preprocess()
 {
 	while(1)
 	{
+		if(ch == '#')
+		{
+			handle_directive();
+			continue;
+		}
 		if(ch==' ' || ch=='\t' || ch=='\r')
 		  skip_white_space();
 		else if(ch == '/')
@@ -482,7 +532,9 @@ void get_token()
 		break;
     case '+':
 		getch();
-		token = TK_PLUS;
+		if(ch == '+') { token = TK_INC; getch(); }
+		else if(ch == '=') { token = TK_ADDEQ; getch(); }
+		else token = TK_PLUS;
 		break;
 	case '-':
 		getch();

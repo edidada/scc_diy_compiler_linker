@@ -140,7 +140,7 @@ int type_size(Type *t, int *a)
     Symbol *s;
     int bt;
 	// Windows PE 指针宽度为 4 字节，macOS Mach-O 为 8 字节
-#ifdef SCC_TARGET_MACHO
+#if defined(SCC_TARGET_MACHO) || defined(SCC_TARGET_ELF)
     int PTR_SIZE = 8;
 #else
     int PTR_SIZE = 4;
