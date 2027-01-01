@@ -7,7 +7,7 @@
 - 目标平台：macOS，x86_64（Apple Silicon 上通过 Rosetta 2 运行；原生 arm64 后端不在本阶段范围）。
 - 宿主平台：macOS 上使用 Apple Clang 构建 `scc`；Windows 分支继续使用原有 32 位 PE/COFF 后端，互不影响。
 - 输入语言：保持《自己动手写编译器、链接器》第 10 章 `scc_linker` 支持的 C 子集。
-- 产物：`scc [-o out] file.c` 直接写出 Mach-O 可执行文件；`-c` 暂时保留 COFF 目标文件行为，Mach-O 目标文件留到后续里程碑。
+- 产物：`scc [-o out] file.c` 直接写出 Mach-O 可执行文件；`scc -c foo.c -o foo.o` 写出 `MH_OBJECT` Mach-O 目标文件（`__text/__cstring/__data/__bss`、`LC_SYMTAB`、`LC_DYSYMTAB` 与 x86_64 重定位），可由系统 clang/ld 以 `-Wl,-no_pie` 链接。
 
 ## 2. 总体架构
 
@@ -83,11 +83,9 @@ C 源文件
 - 符号名按 Mach-O ABI 加前导下划线（如 `printf` → `_printf`）。
 - 代码中的外部调用使用 `call qword ptr [rip+disp32]`，重定位类型为 GOT-PC-relative。
 
-入口桩流程：
+入口桩流程（macOS `LC_MAIN` 进入时 dyld 已按 SysV 约定在 `rdi/rsi/rdx` 传入 `argc/argv/envp`）：
 ```text
-mov rdi, [rsp]          ; argc
-lea rsi, [rsp+8]        ; argv
-and rsp, -16            ; 16 字节对齐
+and rsp, -16            ; 16 字节对齐（保留 rdi/rsi/rdx 参数）
 call main
 mov rdi, rax            ; exit code
 call qword ptr [rip+disp32] ; __got[exit]，走 libc exit 刷新 stdio 缓冲区

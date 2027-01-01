@@ -18,18 +18,47 @@ SCC_EXE="$1"
 CH11_DIR="$2"
 SUITE_DIR="$3"
 WORK_DIR="$4"
-ORACLE_CC="${ORACLE_CC:-gcc}"
-
-# Generated .exe files are Windows PE32 binaries.  macOS/Linux hosts can run
-# scc itself and produce them, but cannot execute them natively, so on those
-# hosts the runtime-oriented checks fall back to compile/link verification.
-RUN_PE=1
-case "$(uname -s)" in
-    Darwin|Linux) RUN_PE=0 ;;
+ORACLE_CC="${ORACLE_CC:-}"
+HOST_UNAME=$(uname -s)
+HOST_KIND=windows
+EXE_SUFFIX=".exe"
+RUN_GENERATED=1
+case "$HOST_UNAME" in
+    Darwin)
+        HOST_KIND=macos
+        EXE_SUFFIX=""
+        RUN_GENERATED=1
+        ORACLE_CC="${ORACLE_CC:-cc}"
+        ;;
+    Linux)
+        HOST_KIND=linux
+        RUN_GENERATED=0
+        ORACLE_CC="${ORACLE_CC:-gcc}"
+        ;;
+    *)
+        ORACLE_CC="${ORACLE_CC:-gcc}"
+        ;;
 esac
 if [ "${SCC_RUN_PE:-}" = "1" ]; then
-    RUN_PE=1
+    RUN_GENERATED=1
 fi
+
+is_macho_file() {
+    [ -f "$1" ] || return 1
+    local magic
+    magic=$(od -An -tx1 -N4 "$1" 2>/dev/null | tr -d ' \n')
+    [ "$magic" = "cffaedfe" ]
+}
+
+is_macho_object() {
+    [ -f "$1" ] || return 1
+    local hdr
+    hdr=$(od -An -tx1 -N16 "$1" 2>/dev/null | tr -d ' \n')
+    case "$hdr" in
+        cffaedfe*01000000) return 0 ;;
+        *) return 1 ;;
+    esac
+}
 
 is_pe_file() {
     [ -f "$1" ] && [ "$(head -c 2 "$1" 2>/dev/null)" = "MZ" ]
@@ -43,6 +72,7 @@ SUMMARY_FILE="$WORK_DIR/summary.tsv"
 total=0
 passed=0
 failed=0
+skipped=0
 
 record() {
     local status="$1" category="$2" name="$3" detail="${4:-}"
@@ -52,6 +82,8 @@ record() {
     total=$((total + 1))
     if [ "$status" = "PASS" ]; then
         passed=$((passed + 1))
+    elif [ "$status" = "SKIP" ]; then
+        skipped=$((skipped + 1))
     else
         failed=$((failed + 1))
     fi
@@ -94,20 +126,35 @@ copy_crlf() {
 run_console_demo() {
     local name="$1" stdin_text="$2"
     local dir="$WORK_DIR/book_demos/$name"
+    local out_name out_path rc
     mkdir -p "$dir"
     if [ ! -f "$CH11_DIR/$name.c" ]; then
         record FAIL book-demo "$name" "source file missing"
         return
     fi
     copy_crlf "$CH11_DIR/$name.c" "$dir/$name.c"
-    ( cd "$dir" && run_limited 20 "$SCC_EXE" -lmsvcrt -o "$name.exe" "$name.c" >compile.log 2>&1 )
-    local rc=$?
-    if [ $rc -ne 0 ] || [ ! -f "$dir/$name.exe" ]; then
+    if [ "$HOST_KIND" = "macos" ]; then
+        out_name="$name"
+        out_path="$dir/$name"
+        ( cd "$dir" && run_limited 20 "$SCC_EXE" -o "$out_name" "$name.c" >compile.log 2>&1 )
+    else
+        out_name="$name.exe"
+        out_path="$dir/$name.exe"
+        ( cd "$dir" && run_limited 20 "$SCC_EXE" -lmsvcrt -o "$out_name" "$name.c" >compile.log 2>&1 )
+    fi
+    rc=$?
+    if [ $rc -ne 0 ] || [ ! -f "$out_path" ]; then
         record FAIL book-demo "$name" "scc build failed (rc=$rc): $(trim_log "$dir/compile.log")"
         return
     fi
-    if [ "$RUN_PE" -ne 1 ]; then
-        if is_pe_file "$dir/$name.exe"; then
+    if [ "$HOST_KIND" = "macos" ]; then
+        if ! is_macho_file "$out_path"; then
+            record FAIL book-demo "$name" "output is not a valid Mach-O file"
+            return
+        fi
+    fi
+    if [ "$RUN_GENERATED" -ne 1 ]; then
+        if is_pe_file "$out_path"; then
             record PASS book-demo-compile "$name" "compile/link only (host cannot execute PE32)"
         else
             record FAIL book-demo-compile "$name" "output is not a valid PE file"
@@ -115,14 +162,14 @@ run_console_demo() {
         return
     fi
     printf '%b' "$stdin_text" > "$dir/stdin.txt"
-    ( cd "$dir" && run_limited 15 "./$name.exe" <stdin.txt >run.out 2>&1 )
+    ( cd "$dir" && run_limited 15 "./$out_name" <stdin.txt >run.out 2>&1 )
     rc=$?
     if [ $rc -ne 0 ]; then
-        record FAIL book-demo "$name" "generated exe exited with $rc"
+        record FAIL book-demo "$name" "generated executable exited with $rc"
         return
     fi
     if [ ! -s "$dir/run.out" ]; then
-        record FAIL book-demo "$name" "generated exe produced no output"
+        record FAIL book-demo "$name" "generated executable produced no output"
         return
     fi
     record PASS book-demo "$name" ""
@@ -132,6 +179,10 @@ run_compile_only_demo() {
     local name="$1"
     shift
     local dir="$WORK_DIR/book_demos/$name"
+    if [ "$HOST_KIND" = "macos" ]; then
+        record SKIP book-demo-compile "$name" "Windows-only demo skipped on macOS"
+        return
+    fi
     mkdir -p "$dir"
     if [ ! -f "$CH11_DIR/$name.c" ]; then
         record FAIL book-demo-compile "$name" "source file missing"
@@ -162,18 +213,26 @@ console_entry_dir="$WORK_DIR/book_demos/console_entry"
 mkdir -p "$console_entry_dir"
 if [ -f "$CH11_DIR/console_entry.c" ]; then
     copy_crlf "$CH11_DIR/console_entry.c" "$console_entry_dir/console_entry.c"
-    ( cd "$console_entry_dir" && run_limited 20 "$SCC_EXE" -lmsvcrt -o console_entry.exe console_entry.c >compile.log 2>&1 )
+    if [ "$HOST_KIND" = "macos" ]; then
+        ce_out="console_entry"
+        ( cd "$console_entry_dir" && run_limited 20 "$SCC_EXE" -o "$ce_out" console_entry.c >compile.log 2>&1 )
+    else
+        ce_out="console_entry.exe"
+        ( cd "$console_entry_dir" && run_limited 20 "$SCC_EXE" -lmsvcrt -o "$ce_out" console_entry.c >compile.log 2>&1 )
+    fi
     ce_rc=$?
-    if [ $ce_rc -ne 0 ] || [ ! -f "$console_entry_dir/console_entry.exe" ]; then
+    if [ $ce_rc -ne 0 ] || [ ! -f "$console_entry_dir/$ce_out" ]; then
         record FAIL book-demo console_entry "scc build failed (rc=$ce_rc): $(trim_log "$console_entry_dir/compile.log")"
-    elif [ "$RUN_PE" -ne 1 ]; then
-        if is_pe_file "$console_entry_dir/console_entry.exe"; then
+    elif [ "$HOST_KIND" = "macos" ] && ! is_macho_file "$console_entry_dir/$ce_out"; then
+        record FAIL book-demo console_entry "output is not a valid Mach-O file"
+    elif [ "$RUN_GENERATED" -ne 1 ]; then
+        if is_pe_file "$console_entry_dir/$ce_out"; then
             record PASS book-demo-compile console_entry "compile/link only (host cannot execute PE32)"
         else
             record FAIL book-demo-compile console_entry "output is not a valid PE file"
         fi
     else
-        ( cd "$console_entry_dir" && run_limited 15 "./console_entry.exe" scc-arg-test >run.out 2>&1 )
+        ( cd "$console_entry_dir" && run_limited 15 "./$ce_out" scc-arg-test >run.out 2>&1 )
         if grep -q "scc-arg-test" "$console_entry_dir/run.out" 2>/dev/null; then
             record PASS book-demo console_entry ""
         else
@@ -195,29 +254,50 @@ run_compile_only_demo screen_capture -lmsvcrt -lgdi32 -luser32 -lkernel32 -lcomd
 
 run_differential() {
     local category="$1" src="$2"
-    local base dir libsrc rc
+    local base dir libsrc rc out_name out_path ref_name
     base=$(basename "$src" .c)
     dir="$WORK_DIR/$category/$base"
     mkdir -p "$dir"
     copy_crlf "$src" "$dir/$base.c"
     libsrc="$(dirname "$src")/${base}_lib.c"
 
-    if [ -f "$libsrc" ]; then
+    if [ "$HOST_KIND" = "macos" ]; then
+        out_name="$base"
+        out_path="$dir/$base"
+        if [ -f "$libsrc" ]; then
+            copy_crlf "$libsrc" "$dir/${base}_lib.c"
+            ( cd "$dir" \
+                && run_limited 20 "$SCC_EXE" -o "$base.o" -c "$base.c" >scc_build.log 2>&1 \
+                && run_limited 20 "$SCC_EXE" -o "${base}_lib.o" -c "${base}_lib.c" >>scc_build.log 2>&1 \
+                && run_limited 20 "$ORACLE_CC" -Wl,-no_pie -o "$base" "$base.o" "${base}_lib.o" >>scc_build.log 2>&1 )
+        else
+            ( cd "$dir" && run_limited 20 "$SCC_EXE" -o "$base" "$base.c" >scc_build.log 2>&1 )
+        fi
+    elif [ -f "$libsrc" ]; then
+        out_name="$base.exe"
+        out_path="$dir/$base.exe"
         copy_crlf "$libsrc" "$dir/${base}_lib.c"
         ( cd "$dir" \
             && run_limited 20 "$SCC_EXE" -o "$base.obj" -c "$base.c" >scc_build.log 2>&1 \
             && run_limited 20 "$SCC_EXE" -o "${base}_lib.obj" -c "${base}_lib.c" >>scc_build.log 2>&1 \
-            && run_limited 20 "$SCC_EXE" -lmsvcrt -o "$base.exe" "$base.obj" "${base}_lib.obj" >>scc_build.log 2>&1 )
+            && run_limited 20 "$SCC_EXE" -lmsvcrt -o "$out_name" "$base.obj" "${base}_lib.obj" >>scc_build.log 2>&1 )
     else
-        ( cd "$dir" && run_limited 20 "$SCC_EXE" -lmsvcrt -o "$base.exe" "$base.c" >scc_build.log 2>&1 )
+        out_name="$base.exe"
+        out_path="$dir/$base.exe"
+        ( cd "$dir" && run_limited 20 "$SCC_EXE" -lmsvcrt -o "$out_name" "$base.c" >scc_build.log 2>&1 )
     fi
     rc=$?
-    if [ $rc -ne 0 ] || [ ! -f "$dir/$base.exe" ]; then
+    if [ $rc -ne 0 ] || [ ! -f "$out_path" ]; then
         record FAIL "$category" "$base" "scc build failed (rc=$rc): $(trim_log "$dir/scc_build.log")"
         return
     fi
-    if [ "$RUN_PE" -ne 1 ]; then
-        if is_pe_file "$dir/$base.exe"; then
+    if [ "$HOST_KIND" = "macos" ]; then
+        if ! is_macho_file "$out_path"; then
+            record FAIL "$category" "$base" "output is not a valid Mach-O file"
+            return
+        fi
+    elif [ "$RUN_GENERATED" -ne 1 ]; then
+        if is_pe_file "$out_path"; then
             record PASS "$category-compile" "$base" "compile/link only (host cannot execute PE32)"
         else
             record FAIL "$category-compile" "$base" "output is not a valid PE file"
@@ -225,31 +305,32 @@ run_differential() {
         return
     fi
 
+    ref_name="$base.ref$EXE_SUFFIX"
     if [ -f "$libsrc" ]; then
-        ( cd "$dir" && run_limited 20 "$ORACLE_CC" -std=gnu89 -w -o "$base.ref.exe" "$base.c" "${base}_lib.c" >oracle_build.log 2>&1 )
+        ( cd "$dir" && run_limited 20 "$ORACLE_CC" -std=gnu89 -w -o "$ref_name" "$base.c" "${base}_lib.c" >oracle_build.log 2>&1 )
     else
-        ( cd "$dir" && run_limited 20 "$ORACLE_CC" -std=gnu89 -w -o "$base.ref.exe" "$base.c" >oracle_build.log 2>&1 )
+        ( cd "$dir" && run_limited 20 "$ORACLE_CC" -std=gnu89 -w -o "$ref_name" "$base.c" >oracle_build.log 2>&1 )
     fi
     rc=$?
-    if [ $rc -ne 0 ] || [ ! -f "$dir/$base.ref.exe" ]; then
-        record FAIL "$category" "$base" "gcc oracle build failed (rc=$rc): $(trim_log "$dir/oracle_build.log")"
+    if [ $rc -ne 0 ] || [ ! -f "$dir/$ref_name" ]; then
+        record FAIL "$category" "$base" "oracle build failed (rc=$rc): $(trim_log "$dir/oracle_build.log")"
         return
     fi
 
-    ( cd "$dir" && run_limited 15 "./$base.exe" </dev/null >scc.out 2>&1 )
+    ( cd "$dir" && run_limited 15 "./$out_name" </dev/null >scc.out 2>&1 )
     local scc_run=$?
-    ( cd "$dir" && run_limited 15 "./$base.ref.exe" </dev/null >ref.out 2>&1 )
+    ( cd "$dir" && run_limited 15 "./$ref_name" </dev/null >ref.out 2>&1 )
     local ref_run=$?
 
     tr -d '\r' < "$dir/scc.out" > "$dir/scc.norm"
     tr -d '\r' < "$dir/ref.out" > "$dir/ref.norm"
 
     if [ $scc_run -eq 124 ] || [ $ref_run -eq 124 ]; then
-        record FAIL "$category" "$base" "program timed out (scc=$scc_run gcc=$ref_run)"
+        record FAIL "$category" "$base" "program timed out (scc=$scc_run oracle=$ref_run)"
         return
     fi
     if [ $scc_run -ne $ref_run ]; then
-        record FAIL "$category" "$base" "exit code differs: scc=$scc_run gcc=$ref_run"
+        record FAIL "$category" "$base" "exit code differs: scc=$scc_run oracle=$ref_run"
         return
     fi
     local scc_txt ref_txt
@@ -285,15 +366,29 @@ run_negative() {
     dir="$WORK_DIR/negative/$base"
     mkdir -p "$dir"
     copy_crlf "$src" "$dir/$base.c"
-    ( cd "$dir" && run_limited 20 "$SCC_EXE" -lmsvcrt -o "$base.exe" "$base.c" >compile.log 2>&1 )
-    rc=$?
-    if [ $rc -eq 124 ]; then
-        record FAIL negative "$base" "compiler timed out"
-        return
-    fi
-    if [ $rc -ne 0 ] || [ ! -f "$dir/$base.exe" ]; then
-        record PASS negative "$base" "rejected (rc=$rc)"
-        return
+    if [ "$HOST_KIND" = "macos" ]; then
+        neg_out="neg_$base"
+        ( cd "$dir" && run_limited 20 "$SCC_EXE" -o "$neg_out" "$base.c" >compile.log 2>&1 )
+        rc=$?
+        if [ $rc -eq 124 ]; then
+            record FAIL negative "$base" "compiler timed out"
+            return
+        fi
+        if [ $rc -ne 0 ] || [ ! -f "$dir/$neg_out" ]; then
+            record PASS negative "$base" "rejected (rc=$rc)"
+            return
+        fi
+    else
+        ( cd "$dir" && run_limited 20 "$SCC_EXE" -lmsvcrt -o "$base.exe" "$base.c" >compile.log 2>&1 )
+        rc=$?
+        if [ $rc -eq 124 ]; then
+            record FAIL negative "$base" "compiler timed out"
+            return
+        fi
+        if [ $rc -ne 0 ] || [ ! -f "$dir/$base.exe" ]; then
+            record PASS negative "$base" "rejected (rc=$rc)"
+            return
+        fi
     fi
     record FAIL negative "$base" "invalid program was accepted"
 }
@@ -313,13 +408,40 @@ for src in "$SUITE_DIR"/advanced/*.c; do
 done
 
 # ---------------------------------------------------------------------------
+# 4. Mach-O -c object output check on macOS
+# ---------------------------------------------------------------------------
+
+if [ "$HOST_KIND" = "macos" ]; then
+    obj_dir="$WORK_DIR/macho_object"
+    mkdir -p "$obj_dir"
+    if [ -f "$CH11_DIR/expr_test.c" ]; then
+        copy_crlf "$CH11_DIR/expr_test.c" "$obj_dir/expr_test.c"
+        ( cd "$obj_dir" && run_limited 20 "$SCC_EXE" -o "expr_test.o" -c "expr_test.c" >compile.log 2>&1 )
+        rc=$?
+        if [ $rc -ne 0 ] || [ ! -f "$obj_dir/expr_test.o" ]; then
+            record FAIL macho-object expr_test "scc -c failed (rc=$rc): $(trim_log "$obj_dir/compile.log")"
+        elif ! is_macho_object "$obj_dir/expr_test.o"; then
+            record FAIL macho-object expr_test "output is not a Mach-O MH_OBJECT file"
+        elif ! ( cd "$obj_dir" && run_limited 20 "$ORACLE_CC" -Wl,-no_pie -o "expr_test_obj" "expr_test.o" >link.log 2>&1 && run_limited 15 "./expr_test_obj" </dev/null >obj.out 2>&1 && [ -s obj.out ] ); then
+            record FAIL macho-object expr_test "linked MH_OBJECT did not build/run: $(trim_log "$obj_dir/link.log")"
+        else
+            record PASS macho-object expr_test ""
+        fi
+    else
+        record FAIL macho-object expr_test "expr_test.c source file missing"
+    fi
+fi
+
+# ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
 
 echo
 echo "================ SCC regression summary ================"
-printf 'total=%d passed=%d failed=%d\n' "$total" "$passed" "$failed"
-if [ "$RUN_PE" -ne 1 ]; then
+printf 'total=%d passed=%d failed=%d skipped=%d\n' "$total" "$passed" "$failed" "$skipped"
+if [ "$HOST_KIND" = "macos" ]; then
+    echo "host=$(uname -s) mode=macho (native Mach-O executable + MH_OBJECT -c validation)"
+elif [ "$RUN_GENERATED" -ne 1 ]; then
     echo "host=$(uname -s) mode=compile/link-only (generated PE32 cannot be executed natively)"
 fi
 
@@ -327,7 +449,7 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     {
         echo "## Industrial-grade SCC regression suite"
         echo
-        echo "total: $total, passed: $passed, failed: $failed"
+        echo "total: $total, passed: $passed, failed: $failed, skipped: $skipped"
         echo
         echo "| Result | Category | Test | Detail |"
         echo "|---|---|---|---|"

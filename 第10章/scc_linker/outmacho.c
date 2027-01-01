@@ -164,6 +164,448 @@ static void patch_reloc64(unsigned char *file, int fileoff, unsigned long long v
     put64(file + fileoff, val);
 }
 
+
+/* ===================== Mach-O MH_OBJECT (-c) ===================== */
+
+typedef struct {
+    int src_idx;
+    int defined;
+    int sect;              /* Mach-O section number (1-based) */
+    unsigned long long value;
+    const char *name;
+    unsigned int strx;
+} ObjSym;
+
+typedef struct {
+    unsigned int addr;
+    unsigned int info;
+} MachReloc;
+
+typedef struct {
+    MachReloc *items;
+    int count;
+    int cap;
+} RelVec;
+
+static void relvec_push(RelVec *rv, unsigned int addr, unsigned int info)
+{
+    if (rv->count == rv->cap) {
+        rv->cap = rv->cap ? rv->cap * 2 : 16;
+        rv->items = (MachReloc *)realloc(rv->items, sizeof(MachReloc) * rv->cap);
+        if (!rv->items)
+            error("Mach-O 目标文件：重定位表内存分配失败");
+    }
+    rv->items[rv->count].addr = addr;
+    rv->items[rv->count].info = info;
+    rv->count++;
+}
+
+static int cmp_reloc_desc(const void *a, const void *b)
+{
+    const MachReloc *ra = (const MachReloc *)a;
+    const MachReloc *rb = (const MachReloc *)b;
+    if (ra->addr < rb->addr)
+        return 1;
+    if (ra->addr > rb->addr)
+        return -1;
+    return 0;
+}
+
+static int macho_section_number_for_coff(int coff_sec)
+{
+    if (sec_text && coff_sec == sec_text->index) return 1;
+    if (sec_rdata && coff_sec == sec_rdata->index) return 2;
+    if (sec_data && coff_sec == sec_data->index) return 3;
+    if (sec_bss && coff_sec == sec_bss->index) return 4;
+    return 0;
+}
+
+static int macho_coff_section_for_output(int rel_section, int *ridx)
+{
+    if (sec_text && rel_section == sec_text->index) { *ridx = 0; return 1; }
+    if (sec_rdata && rel_section == sec_rdata->index) { *ridx = 1; return 1; }
+    if (sec_data && rel_section == sec_data->index) { *ridx = 2; return 1; }
+    if (sec_bss && rel_section == sec_bss->index) { *ridx = 3; return 1; }
+    return 0;
+}
+
+int macho_output_object(char *filename)
+{
+    int nsrc, i;
+    CoffSym *cfsyms;
+    char *strtab;
+    ObjSym *objsyms = NULL;
+    int nobj = 0, def_count = 0, undef_count = 0;
+    int *src_to_nobj;
+    int text_size, cstr_size, data_size, bss_size;
+    RelVec rv[4];
+    int text_fileoff, cstr_fileoff, data_fileoff, bss_off;
+    int rel_off[4], rel_count[4];
+    unsigned long long text_addr, cstr_addr, data_addr, bss_addr;
+    int seg_fileoff, seg_filesize;
+    unsigned long long seg_vmsize;
+    int symoff, stroff, strsize, total_size;
+    int header_size, ncmds;
+    unsigned int sizeofcmds;
+    unsigned char *filebuf, *p;
+    unsigned char *symbuf = NULL;
+    unsigned char *strbuf = NULL;
+    int strpos = 1;
+    int nlist_index;
+    int j;
+
+    if (!sec_symtab)
+        error("Mach-O 目标文件：符号表未初始化");
+
+    nsrc = sec_symtab->data_offset / (int)sizeof(CoffSym);
+    cfsyms = (CoffSym *)sec_symtab->data;
+    strtab = sec_symtab->link ? sec_symtab->link->data : NULL;
+    if (!strtab)
+        error("Mach-O 目标文件：字符串表未初始化");
+
+    memset(rv, 0, sizeof(rv));
+    src_to_nobj = (int *)malloc(sizeof(int) * (nsrc > 0 ? nsrc : 1));
+    for (i = 0; i < nsrc; i++)
+        src_to_nobj[i] = -1;
+    if (nsrc > 0)
+        objsyms = (ObjSym *)mallocz(sizeof(ObjSym) * nsrc);
+
+    /* 收集已定义符号 */
+    for (i = 1; i < nsrc; i++) {
+        CoffSym *cs = &cfsyms[i];
+        const char *name = strtab + cs->Name;
+        int ms;
+        if (!name || !name[0] || name[0] == '.')
+            continue;
+        if (cs->StorageClass == IMAGE_SYM_CLASS_NULL)
+            continue;
+        if (cs->Section <= 0)
+            continue;
+        ms = macho_section_number_for_coff(cs->Section);
+        if (ms == 0)
+            continue;
+        objsyms[nobj].src_idx = i;
+        objsyms[nobj].defined = 1;
+        objsyms[nobj].sect = ms;
+        objsyms[nobj].value = cs->Value;
+        objsyms[nobj].name = name;
+        src_to_nobj[i] = nobj;
+        nobj++;
+        def_count++;
+    }
+
+    /* 收集未定义外部符号 */
+    for (i = 1; i < nsrc; i++) {
+        CoffSym *cs = &cfsyms[i];
+        const char *name = strtab + cs->Name;
+        if (!name || !name[0] || name[0] == '.')
+            continue;
+        if (cs->Section != IMAGE_SYM_UNDEFINED)
+            continue;
+        if (cs->StorageClass != IMAGE_SYM_CLASS_EXTERNAL)
+            continue;
+        objsyms[nobj].src_idx = i;
+        objsyms[nobj].defined = 0;
+        objsyms[nobj].sect = 0;
+        objsyms[nobj].value = 0;
+        objsyms[nobj].name = name;
+        src_to_nobj[i] = nobj;
+        nobj++;
+        undef_count++;
+    }
+
+    /* 建立字符串表（符号名加 _ 前缀） */
+    {
+        int names_bytes = 1;
+        for (i = 0; i < nobj; i++)
+            names_bytes += (int)strlen(objsyms[i].name) + 2;
+        strbuf = (unsigned char *)mallocz(names_bytes);
+        strbuf[0] = 0;
+        strpos = 1;
+        for (i = 0; i < nobj; i++) {
+            const char *n = objsyms[i].name;
+            objsyms[i].strx = (unsigned int)strpos;
+            strbuf[strpos++] = '_';
+            while (*n)
+                strbuf[strpos++] = (unsigned char)*n++;
+            strbuf[strpos++] = 0;
+        }
+    }
+    strsize = strpos;
+
+    /* 收集并映射重定位 */
+    if (sec_rel && sec_rel->data_offset > 0) {
+        CoffReloc *rel = (CoffReloc *)sec_rel->data;
+        CoffReloc *rel_end = (CoffReloc *)(sec_rel->data + sec_rel->data_offset);
+        for (; rel < rel_end; rel++) {
+            int ridx = -1;
+            CoffSym *ts;
+            const char *tname;
+            int is_secsym;
+            int symnum, extern_bit, pcrel, len, mtype;
+            unsigned int info;
+            if (!macho_coff_section_for_output((int)rel->section, &ridx))
+                continue;
+            if (ridx == 3)
+                continue; /* bss 无重定位 */
+            if ((int)rel->cfsym < 0 || (int)rel->cfsym >= nsrc)
+                continue;
+            ts = &cfsyms[rel->cfsym];
+            tname = strtab + ts->Name;
+            is_secsym = (tname && tname[0] == '.');
+            if (!is_secsym && src_to_nobj[rel->cfsym] < 0) {
+                /* 尝试用符号名再次在主符号表中定位 */
+                int found = coffsym_search(sec_symtab, (char *)tname);
+                if (found > 0 && found < nsrc)
+                    src_to_nobj[rel->cfsym] = src_to_nobj[found];
+            }
+            if (is_secsym) {
+                int ms = macho_section_number_for_coff(ts->Section);
+                if (ms == 0) {
+                    error("Mach-O 目标文件：无法映射节符号 %s", tname ? tname : "");
+                }
+                symnum = ms;
+                extern_bit = 0;
+            } else {
+                int ni = src_to_nobj[rel->cfsym];
+                if (ni < 0)
+                    ni = src_to_nobj[coffsym_search(sec_symtab, (char *)tname)];
+                if (ni < 0)
+                    error("Mach-O 目标文件：重定位引用了未知符号 %s", tname ? tname : "");
+                symnum = ni;
+                extern_bit = 1;
+            }
+            switch (rel->type) {
+            case SCC_RELOC_PCREL32:
+                mtype = 2; /* X86_64_RELOC_BRANCH */
+                pcrel = 1;
+                len = 2;
+                break;
+            case SCC_RELOC_GOTPCREL:
+                mtype = 4; /* X86_64_RELOC_GOT */
+                pcrel = 1;
+                len = 2;
+                break;
+            case SCC_RELOC_ABS64:
+                mtype = 0; /* X86_64_RELOC_UNSIGNED */
+                pcrel = 0;
+                len = 3;
+                break;
+            default:
+                continue;
+            }
+            info = ((unsigned int)symnum & 0xffffffu)
+                 | ((unsigned int)pcrel << 24)
+                 | ((unsigned int)len << 25)
+                 | ((unsigned int)extern_bit << 27)
+                 | ((unsigned int)mtype << 28);
+            relvec_push(&rv[ridx], rel->offset, info);
+        }
+    }
+    for (i = 0; i < 4; i++) {
+        if (rv[i].count > 1)
+            qsort(rv[i].items, rv[i].count, sizeof(MachReloc), cmp_reloc_desc);
+    }
+
+    text_size = sec_text ? sec_text->data_offset : 0;
+    cstr_size = sec_rdata ? sec_rdata->data_offset : 0;
+    data_size = sec_data ? sec_data->data_offset : 0;
+    bss_size = sec_bss ? sec_bss->data_offset : 0;
+
+    /* 计算头部与节布局 */
+    header_size = 32 + (72 + 80 * 4) + 24 + 24 + 80; /* 552 */
+    text_fileoff = (int)align_up(header_size, 16);
+    text_addr = 0;
+    cstr_fileoff = text_fileoff + text_size;
+    cstr_addr = (unsigned long long)(cstr_fileoff - text_fileoff);
+    data_fileoff = (int)align_up(cstr_fileoff + cstr_size, 8);
+    data_addr = (unsigned long long)(data_fileoff - text_fileoff);
+    bss_off = (int)align_up(data_fileoff + data_size, 8);
+    bss_addr = (unsigned long long)(bss_off - text_fileoff);
+
+    seg_fileoff = text_fileoff;
+    seg_filesize = (data_fileoff + data_size) - text_fileoff;
+    seg_vmsize = align_up((unsigned long long)(bss_off - text_fileoff) + bss_size, 8);
+
+    {
+        int cur = (int)align_up(bss_off + bss_size, 8);
+        for (i = 0; i < 4; i++) {
+            cur = (int)align_up(cur, 8);
+            rel_off[i] = rv[i].count ? cur : 0;
+            rel_count[i] = rv[i].count;
+            cur += rv[i].count * 8;
+        }
+        symoff = (int)align_up(cur, 8);
+        stroff = (int)align_up(symoff + nobj * 16, 8);
+        total_size = (int)align_up(stroff + strsize, 8);
+    }
+
+    filebuf = (unsigned char *)mallocz(total_size);
+
+    /* mach_header_64 */
+    p = filebuf;
+    put32(p, 0xfeedfacf);
+    put32(p + 4, 0x01000007); /* CPU_TYPE_X86_64 */
+    put32(p + 8, 3);
+    put32(p + 12, 1);         /* MH_OBJECT */
+    put32(p + 16, 4);         /* ncmds: SEGMENT_64, BUILD_VERSION, SYMTAB, DYSYMTAB */
+    put32(p + 20, 0);         /* filled below */
+    put32(p + 24, 0);         /* flags */
+    put32(p + 28, 0);
+    p += 32;
+
+    /* LC_SEGMENT_64（MH_OBJECT 单段） */
+    {
+        unsigned char *seg = p;
+        put32(p, 0x19);
+        put32(p + 4, 72 + 80 * 4);
+        memset(p + 8, 0, 16);
+        put64(p + 24, 0);
+        put64(p + 32, seg_vmsize);
+        put64(p + 40, seg_fileoff);
+        put64(p + 48, seg_filesize);
+        put32(p + 56, 7);
+        put32(p + 60, 7);
+        put32(p + 64, 4);
+        put32(p + 68, 0);
+        p += 72;
+        for (i = 0; i < 4; i++) {
+            const char *sname;
+            const char *gname;
+            unsigned long long addr, size;
+            unsigned int offset, align, flags, relo, nrel;
+            if (i == 0) { sname = "__text"; gname = "__TEXT"; addr = text_addr; size = text_size; offset = text_fileoff; align = 4; flags = 0x80000400; }
+            else if (i == 1) { sname = "__cstring"; gname = "__TEXT"; addr = cstr_addr; size = cstr_size; offset = cstr_fileoff; align = 0; flags = 0x2; }
+            else if (i == 2) { sname = "__data"; gname = "__DATA"; addr = data_addr; size = data_size; offset = data_fileoff; align = 3; flags = 0; }
+            else { sname = "__bss"; gname = "__DATA"; addr = bss_addr; size = bss_size; offset = 0; align = 3; flags = 0x1; }
+            put_name16(p, sname);
+            put_name16(p + 16, gname);
+            put64(p + 32, addr);
+            put64(p + 40, size);
+            put32(p + 48, offset);
+            put32(p + 52, align);
+            put32(p + 56, rel_off[i]);
+            put32(p + 60, (unsigned int)rel_count[i]);
+            put32(p + 64, flags);
+            put32(p + 68, 0);
+            put32(p + 72, 0);
+            put32(p + 76, 0);
+            p += 80;
+        }
+        (void)seg;
+    }
+    /* LC_BUILD_VERSION */
+    put32(p, 0x32); put32(p + 4, 24);
+    put32(p + 8, 1);
+    put32(p + 12, 0x000a0f00);
+    put32(p + 16, 0x000b0000);
+    put32(p + 20, 0);
+    p += 24;
+    /* LC_SYMTAB */
+    put32(p, 0x02); put32(p + 4, 24);
+    put32(p + 8, symoff); put32(p + 12, nobj);
+    put32(p + 16, stroff); put32(p + 20, strsize);
+    p += 24;
+    /* LC_DYSYMTAB */
+    put32(p, 0x0b); put32(p + 4, 80);
+    put32(p + 8, 0); put32(p + 12, 0);                     /* ilocalsym, nlocalsym */
+    put32(p + 16, 0); put32(p + 20, def_count);            /* iextdefsym, nextdefsym */
+    put32(p + 24, def_count); put32(p + 28, undef_count);  /* iundefsym, nundefsym */
+    for (j = 0; j < 12; j++)
+        put32(p + 32 + j * 4, 0);
+    p += 80;
+
+    sizeofcmds = (unsigned int)(p - (filebuf + 32));
+    put32(filebuf + 20, sizeofcmds);
+
+    /* 写入节内容 */
+    if (text_size > 0) memcpy(filebuf + text_fileoff, sec_text->data, text_size);
+    if (cstr_size > 0) memcpy(filebuf + cstr_fileoff, sec_rdata->data, cstr_size);
+    if (data_size > 0) memcpy(filebuf + data_fileoff, sec_data->data, data_size);
+
+    /* 写入重定位条目及 ABS64 字段内的 addend */
+    if (sec_rel && sec_rel->data_offset > 0) {
+        CoffReloc *rel = (CoffReloc *)sec_rel->data;
+        CoffReloc *rel_end = (CoffReloc *)(sec_rel->data + sec_rel->data_offset);
+        for (; rel < rel_end; rel++) {
+            int ridx = -1;
+            int baseoff = 0;
+            if (rel->type != SCC_RELOC_ABS64)
+                continue;
+            if (!macho_coff_section_for_output((int)rel->section, &ridx))
+                continue;
+            if (ridx == 0) baseoff = text_fileoff;
+            else if (ridx == 1) baseoff = cstr_fileoff;
+            else if (ridx == 2) baseoff = data_fileoff;
+            else continue;
+            {
+                unsigned long long fieldval = (unsigned long long)(long long)rel->addend;
+                if ((int)rel->cfsym >= 0 && (int)rel->cfsym < nsrc) {
+                    CoffSym *ts = &cfsyms[rel->cfsym];
+                    const char *tname = strtab + ts->Name;
+                    if (tname && tname[0] == '.') {
+                        /* 非 extern 的节重定位字段保存目标节在目标文件内的地址 + addend */
+                        int tms = macho_section_number_for_coff(ts->Section);
+                        if (tms == 1) fieldval += text_addr;
+                        else if (tms == 2) fieldval += cstr_addr;
+                        else if (tms == 3) fieldval += data_addr;
+                        else if (tms == 4) fieldval += bss_addr;
+                        put64(filebuf + baseoff + rel->offset, fieldval);
+                        continue;
+                    }
+                }
+                put64(filebuf + baseoff + rel->offset, fieldval);
+            }
+        }
+    }
+    for (i = 0; i < 4; i++) {
+        if (rv[i].count == 0)
+            continue;
+        p = filebuf + rel_off[i];
+        for (j = 0; j < rv[i].count; j++) {
+            put32(p, rv[i].items[j].addr);
+            put32(p + 4, rv[i].items[j].info);
+            p += 8;
+        }
+    }
+
+    /* nlist_64 */
+    symbuf = filebuf + symoff;
+    for (i = 0; i < nobj; i++) {
+        unsigned char *n = symbuf + i * 16;
+        put32(n, objsyms[i].strx);
+        if (objsyms[i].defined) {
+            n[4] = 0x0f; /* N_SECT | N_EXT */
+            n[5] = (unsigned char)objsyms[i].sect;
+            put64(n + 8, objsyms[i].value);
+        } else {
+            n[4] = 0x01; /* N_UNDF | N_EXT */
+            n[5] = 0;
+            put64(n + 8, 0);
+        }
+        put16(n + 6, 0);
+    }
+    if (strsize > 0)
+        memcpy(filebuf + stroff, strbuf, strsize);
+
+    {
+        FILE *fp = fopen(filename, "wb");
+        if (!fp)
+            error("无法写入 %s", filename);
+        fwrite(filebuf, 1, total_size, fp);
+        fclose(fp);
+    }
+
+    for (i = 0; i < 4; i++)
+        if (rv[i].items) free(rv[i].items);
+    if (objsyms) free(objsyms);
+    if (src_to_nobj) free(src_to_nobj);
+    if (strbuf) free(strbuf);
+    free(filebuf);
+    (void)nlist_index;
+    return 0;
+}
+
 int macho_output_file(char *filename)
 {
     int nsyms, i;
@@ -223,7 +665,7 @@ int macho_output_file(char *filename)
     }
 
     stub_offset = (int)align_up(code_size, 16);
-    stub_len = 37;
+    stub_len = 29;
     text_section_size = stub_offset + stub_len;
 
     hdr_size = header_size_for(rdata_size, bss_size);
@@ -265,6 +707,9 @@ int macho_output_file(char *filename)
                 CoffSym *s = &((CoffSym *)sec_symtab->data)[i];
                 char *name = sec_symtab->link->data + s->Name;
                 unsigned int seg_off = (unsigned int)(data_size + (got_index[i] - 1) * 8);
+                /* Windows CRT 启动辅助函数仅出现在不可达的 _entry 中，macOS 入口桩不调用它 */
+                if (strcmp(name, "__getmainargs") == 0)
+                    continue;
                 *p++ = 0x10 | 1; /* SET_DYLIB_ORDINAL_IMM, libSystem ordinal 1 */
                 *p++ = 0x40;     /* SET_SYMBOL_TRAILING_FLAGS_IMM */
                 *p++ = '_';
@@ -425,34 +870,30 @@ int macho_output_file(char *filename)
     if (bind_len > 0)
         memcpy(filebuf + linkedit_fileoff, bindbuf, bind_len);
 
-    /* 入口桩 */
+    /* 入口桩：LC_MAIN 进入时 dyld 已按 SysV 约定在 rdi/rsi/rdx 传入 argc/argv/envp */
     {
         unsigned char *s = filebuf + text_fileoff + stub_offset;
         long long disp;
-        /* mov rdi, [rsp] */
-        s[0] = 0x48; s[1] = 0x8B; s[2] = 0x3C; s[3] = 0x24;
-        /* lea rsi, [rsp+8] */
-        s[4] = 0x48; s[5] = 0x8D; s[6] = 0x74; s[7] = 0x24; s[8] = 0x08;
         /* and rsp, -16 */
-        s[9] = 0x48; s[10] = 0x83; s[11] = 0xE4; s[12] = 0xF0;
+        s[0] = 0x48; s[1] = 0x83; s[2] = 0xE4; s[3] = 0xF0;
         /* call main */
-        s[13] = 0xE8;
-        disp = (long long)(text_vmaddr + cs->Value) - (long long)(stub_vmaddr + 18);
-        put32(s + 14, (unsigned int)(disp & 0xffffffff));
+        s[4] = 0xE8;
+        disp = (long long)(text_vmaddr + cs->Value) - (long long)(stub_vmaddr + 9);
+        put32(s + 5, (unsigned int)(disp & 0xffffffff));
         /* mov rdi, rax */
-        s[18] = 0x48; s[19] = 0x89; s[20] = 0xC7;
+        s[9] = 0x48; s[10] = 0x89; s[11] = 0xC7;
         /* call qword ptr [rip+disp32] -> __got exit */
-        s[21] = 0xFF; s[22] = 0x15;
+        s[12] = 0xFF; s[13] = 0x15;
         {
             int gi = got_index[exit_sym_idx];
             unsigned long long slot_addr = got_vmaddr + (gi - 1) * 8;
-            long long edisp = (long long)slot_addr - (long long)(stub_vmaddr + 27);
-            put32(s + 23, (unsigned int)(edisp & 0xffffffff));
+            long long edisp = (long long)slot_addr - (long long)(stub_vmaddr + 18);
+            put32(s + 14, (unsigned int)(edisp & 0xffffffff));
         }
         /* fallback: mov rax, 0x2000001; syscall; hlt */
-        s[27] = 0x48; s[28] = 0xC7; s[29] = 0xC0;
-        s[30] = 0x01; s[31] = 0x00; s[32] = 0x00; s[33] = 0x02;
-        s[34] = 0x0F; s[35] = 0x05; s[36] = 0xF4;
+        s[18] = 0x48; s[19] = 0xC7; s[20] = 0xC0;
+        s[21] = 0x01; s[22] = 0x00; s[23] = 0x00; s[24] = 0x02;
+        s[25] = 0x0F; s[26] = 0x05; s[27] = 0xF4;
     }
 
     /* 应用重定位 */

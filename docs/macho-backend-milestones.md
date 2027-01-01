@@ -29,7 +29,7 @@
 - [x] 实现全局指针初始化的 8 字节写入与重定位。
 - [x] 实现局部数组字符串初始化复制。
 - [x] 支持结构体成员偏移、数组索引、多文件调用（教学范围内的编译单元组合由命令行依次编译进同一产物）。
-- [~] 通过书内第 10 章主要 demo 的编译与运行验证。
+- [x] 通过书内第 10 章主要 demo 的编译与运行验证（`console_entry` 在 macOS 入口桩下按 `argc/argv` 直接调用 `main`）。
 
 ## M4 Mach-O 文件输出完善
 - [x] `outmacho.c` 完成 `__PAGEZERO/__TEXT/__DATA/__LINKEDIT` 布局与 `LC_SEGMENT_64`、`LC_DYLD_INFO_ONLY`、`LC_MAIN`、`LC_BUILD_VERSION`。
@@ -40,13 +40,17 @@
 
 ## M5 回归测试与 CI
 - [x] 扩展 `cmake/run_scc_test.cmake`：macOS 下验证 Mach-O magic (`MH_MAGIC_64`/`file` 输出)，并实际运行生成的程序比对输出。
-- [~] 扩展 `scripts/run_scc_suite.sh`：macOS 下从 compile/link-only 切换为可执行模式，保留已知教学编译器缺口清单。
+- [x] 扩展 `scripts/run_scc_suite.sh`：macOS 下从 compile/link-only 切换为可执行模式，新增 `macho-object` 检查，保留已知教学编译器缺口清单。
 - [x] 调整 `.github/workflows/cmake-macos.yml` 验证生成 Mach-O 并运行 Happy Path（固定 `macos-15-intel` x86_64 runner）。
 - [ ] 更新 `docs/why-mingw.md`：区分 Windows PE 后端与 macOS Mach-O 后端。
 - [x] 在 `macos` 分支提交并推送，确保 Windows 与 macOS 两个工作流均成功。
 
+## M4.1 Mach-O `-c` 目标文件输出
+- [x] 实现 `macho_output_object`：输出 `MH_OBJECT`（`__text/__cstring/__data/__bss`、`LC_BUILD_VERSION`、`LC_SYMTAB`、`LC_DYSYMTAB`）。
+- [x] `scc -c file.c -o file.o` 在 macOS 下写出 Mach-O 对象文件；外部调用使用 PC-relative 重定位，链接使用 `clang -Wl,-no_pie`。
+- [x] `scripts/run_scc_suite.sh` 新增 MH_OBJECT 编译、系统链接与运行检查（`macho-object`）。
+
 ## M6 后续增强（非本轮必做）
-- [ ] Mach-O `-c` 目标文件输出（MH_OBJECT）。
 - [ ] PIE/ASLR 重定位（rebase/bind + RIP-relative 数据访问）。
 - [ ] arm64 原生后端。
 - [ ] 对已知教学编译器失败用例逐项补齐或明确标注。

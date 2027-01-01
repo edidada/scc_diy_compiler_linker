@@ -127,7 +127,7 @@ int process_command(int argc, char **argv)
 				case 'c':
 					dynarray_add(&src_files, argv[++i]);
 					output_type = OUTPUT_OBJ;
-					return 1;
+					break;
 				case 'l':
 					dynarray_add(&array_lib, &argv[i][2]);
 					break;
@@ -206,7 +206,11 @@ int main(int argc, char ** argv)
 			load_obj_file(filename);
 	}
 	if(output_type == OUTPUT_OBJ)
-		write_obj(outfile); 
+#ifdef SCC_TARGET_MACHO
+		macho_output_object(outfile);
+#else
+		write_obj(outfile);
+#endif
 	else
 #ifdef SCC_TARGET_MACHO
 		macho_output_file(outfile);

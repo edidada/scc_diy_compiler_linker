@@ -463,17 +463,17 @@ static void emit_get_addr_to_reg(Operand *opd, int reg)
 static void emit_get_value_to_reg(Operand *opd, int reg)
 {
     int v = opd->r & SC_VALMASK;
+    if (opd->r & SC_LVAL) {
+        emit_get_addr_to_reg(opd, R_10);
+        emit_load_from_addr(R_10, reg, &opd->type);
+        return;
+    }
     if (v == SC_TEMP) {
         emit_load_slot(opd->slot, reg);
         return;
     }
     if (v <= 7) {
         emit_mov_rr(reg, v);
-        return;
-    }
-    if (opd->r & SC_LVAL) {
-        emit_get_addr_to_reg(opd, R_10);
-        emit_load_from_addr(R_10, reg, &opd->type);
         return;
     }
     if (v == SC_GLOBAL) {
@@ -497,7 +497,8 @@ static void emit_get_value_to_reg(Operand *opd, int reg)
 
 static void ensure_value_slot(Operand *opd)
 {
-    if ((opd->r & SC_VALMASK) == SC_TEMP && opd->slot > 0)
+    /* 动态左值（SC_TEMP|SC_LVAL）的槽里存的是地址，必须解引用后才可参与运算 */
+    if ((opd->r & (SC_VALMASK | SC_LVAL)) == SC_TEMP && opd->slot > 0)
         return;
     if (opd->slot == 0)
         opd->slot = alloc_temp_slot();
@@ -736,11 +737,19 @@ void gen_invoke(int nb_args)
         coffreloc_add_addend(sec_text, func->sym, field, SCC_RELOC_PCREL32, 0);
     } else if (is_external) {
         int field;
-        emit_byte(0xFF);
-        emit_byte(0x15); /* call qword ptr [rip+disp32] */
-        field = ind;
-        emit_byte(0); emit_byte(0); emit_byte(0); emit_byte(0);
-        coffreloc_add_addend(sec_text, func->sym, field, SCC_RELOC_GOTPCREL, 0);
+        if (output_type == OUTPUT_OBJ) {
+            /* Mach-O 目标文件：外部函数使用普通 PC-relative call，由链接器生成 stub */
+            emit_byte(0xE8);
+            field = ind;
+            emit_byte(0); emit_byte(0); emit_byte(0); emit_byte(0);
+            coffreloc_add_addend(sec_text, func->sym, field, SCC_RELOC_PCREL32, 0);
+        } else {
+            emit_byte(0xFF);
+            emit_byte(0x15); /* call qword ptr [rip+disp32] */
+            field = ind;
+            emit_byte(0); emit_byte(0); emit_byte(0); emit_byte(0);
+            coffreloc_add_addend(sec_text, func->sym, field, SCC_RELOC_GOTPCREL, 0);
+        }
     } else {
         emit_get_value_to_reg(func, R_11);
         emit_call_reg(R_11);
@@ -779,7 +788,7 @@ void gen_prolog(Type *func_type)
             size = 8;
         if (align < 1)
             align = 1;
-        loc = calc_align(loc - size, align);
+        loc = -calc_align(-(loc - size), align);
         p_index[param_count] = param_count;
         p_offset[param_count] = loc;
         p_width[param_count] = (ps->type.t & T_BTYPE) == T_STRUCT ? 8 : type_bytes(&ps->type);
@@ -906,7 +915,7 @@ Section *allocate_storage(Type *type, int r, int has_init, int v, int *addr)
     }
 
     if ((r & SC_VALMASK) == SC_LOCAL) {
-        loc = calc_align(loc - size, align);
+        loc = -calc_align(-(loc - size), align);
         *addr = loc;
     } else {
         if (has_init == 1)

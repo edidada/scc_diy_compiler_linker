@@ -315,6 +315,7 @@ extern char *filename;
 extern int token;
 extern int tkvalue;
 extern int line_num;
+extern int output_type;
 int elf_hash(char *name);
 void *mallocz(int size);
 int calc_align(int n, int align);
@@ -424,6 +425,7 @@ void coffsym_add_update(Symbol *s, int val, int sec_index,short type, char Stora
 void coffreloc_add(Section *sec, Symbol *sym, int offset, char type);
 void coffreloc_add_addend(Section *sec, Symbol *sym, int offset, char type, int addend);
 int macho_output_file(char *filename);
+int macho_output_object(char *filename);
 #define SCC_RELOC_PCREL32 1
 #define SCC_RELOC_ABS64   2
 #define SCC_RELOC_GOTPCREL 3

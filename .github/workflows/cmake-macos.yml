@@ -46,7 +46,7 @@ jobs:
       - name: Run chapter tests
         run: ctest --test-dir build --output-on-failure
 
-      - name: Run SCC regression suite (compile/link only on macOS)
+      - name: Run SCC regression suite (native Mach-O runtime + MH_OBJECT)
         continue-on-error: true
         run: |
           bash scripts/run_scc_suite.sh \
