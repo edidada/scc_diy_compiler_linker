@@ -26,7 +26,9 @@
 - 剩余 5 个失败分类：实际浮点运算与 SSE ABI/`%f` 输出（4：00174 缺 `sin`、00175/00195 输出不匹配、00204 缺少左值）；空结构体初始化与复合字面量初始化器（1：00216）。
 - M6 标准头补充（完整化内置 stdint/stddef/limits/float/setjmp/pthread/errno/signal/semaphore/sys 头）后：c-testsuite 仍为 `214/220` 通过；TinyCC tests2 由 `65/150` 提升至 `69/150`（新增 106_versym、114_bound_signal、115_bound_setjmp、116_bound_setjmp2 通过）；多套件合计 `406/497`→`411/498`（新增回归用例）。
 - M6 预处理器补充（`#line` 可选文件名更新虚拟 `__FILE__`，`#line N` 保留文件名，`#if` 与相对 include 分别使用虚拟名和物理路径）后：c-testsuite 保持 `215/220`；`tests/scc_suite` 29→30；PE `run_scc_suite.sh` 39/43→40/44；TinyCC tests2 保持 `71/150`，wacc `101/101`，多套件合计 `416/500`→`417/501`。
-- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 38/42 通过（新增 14_generic_selection 回归），4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
+- M7/M8 聚合初始化器补充（花括号标量/空结构体复合字面量、匿名结构体联合体分组、范围与嵌套成员指示符、局部聚合零填充、灵活数组尺寸、成员字符串化）后：c-testsuite `215→216/220`（00216 通过）；`tests/scc_suite` 30→31；PE `run_scc_suite.sh` 40/44→41/45；TinyCC tests2 71/150，wacc 101/101，多套件合计 `417/501`→`419/502`。
+- 剩余 4 个失败分类：实际浮点运算与 SSE ABI/`%f` 输出（00174 缺 `sin`、00175/00195 输出不匹配、00204 缺少左值）。
+- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 41/45 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
 
 ## 里程碑
 

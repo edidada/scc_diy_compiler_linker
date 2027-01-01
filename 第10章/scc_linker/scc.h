@@ -247,6 +247,8 @@ typedef struct Symbol
     struct Symbol *prev_tok;	// 指向前一定义的同名符号
     int is_undef;               // extern 声明尚未定义
     int init_skip;              // 匿名联合体非首成员：仅参与成员查找，不参与顺序初始化
+    int anon_group;             // 匿名结构体/联合体展开成员的分组编号，0 表示普通成员
+    int anon_group_union;       // 该匿名分组成员是否来自 union
 } Symbol;
 
 extern Type char_pointer_type, int_type,default_func_type;

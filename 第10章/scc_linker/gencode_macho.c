@@ -1124,26 +1124,45 @@ void init_variable(Type *type, Section *sec, int c, int v)
         }
         operand_pop();
     } else {
-        if (type->t & T_ARRAY) {
-            int count = type->ref->c;
-            int loop_start;
-            /* source string address -> RAX, dest local address -> RCX, count -> RDX */
-            emit_get_value_to_reg(optop, R_AX);
-            emit_lea(R_CX, R_BP, c);
-            emit_mov_imm64(R_DX, (unsigned long long)(long long)count);
-            loop_start = ind;
-            emit_load_mem8(R_11, R_AX, 0);
-            emit_store_mem8(R_CX, 0, R_11);
-            emit_inc(R_AX);
-            emit_inc(R_CX);
-            emit_dec(R_DX);
-            /* jnz loop_start: 0F 85 rel32 */
-            emit_byte(0x0F);
-            emit_byte(0x85);
-            {
-                int f = ind;
-                int disp = loop_start - (f + 4);
-                emit_u32((unsigned int)disp);
+        bt = type->t & T_BTYPE;
+        if ((type->t & T_ARRAY) || bt == T_STRUCT || bt == T_UNION) {
+            int align, count, loop_start;
+            if (type->t & T_ARRAY) {
+                count = type->ref->c;
+                type_size(type, &align);
+            } else {
+                count = type_size(type, &align);
+            }
+            if (count < 0)
+                count = 0;
+            if (count > 0) {
+                int addr_ready = 0;
+                /* source address/value -> RAX, dest local address -> RCX, count -> RDX */
+                if (optop->r & SC_LVAL) {
+                    emit_get_addr_to_reg(optop, R_AX);
+                    addr_ready = 1;
+                } else if ((optop->r & SC_VALMASK) == SC_TEMP && optop->slot > 0) {
+                    emit_lea(R_AX, R_BP, slot_disp(optop->slot));
+                    addr_ready = 1;
+                }
+                if (!addr_ready)
+                    emit_get_value_to_reg(optop, R_AX);
+                emit_lea(R_CX, R_BP, c);
+                emit_mov_imm64(R_DX, (unsigned long long)(long long)count);
+                loop_start = ind;
+                emit_load_mem8(R_11, R_AX, 0);
+                emit_store_mem8(R_CX, 0, R_11);
+                emit_inc(R_AX);
+                emit_inc(R_CX);
+                emit_dec(R_DX);
+                /* jnz loop_start: 0F 85 rel32 */
+                emit_byte(0x0F);
+                emit_byte(0x85);
+                {
+                    int f = ind;
+                    int disp = loop_start - (f + 4);
+                    emit_u32((unsigned int)disp);
+                }
             }
             operand_pop();
         } else {

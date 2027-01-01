@@ -426,7 +426,7 @@ void init_lex()
  **********************************************************/
 void skip_white_space()
 {
-	while(ch==' ' || ch=='\t' || ch=='\r')      // 忽略空格,和TAB ch =='\n' ||
+	while(ch==' ' || ch=='\t' || ch=='\r' || ch=='\f' || ch=='\v')      // 忽略空格、TAB、换页符
 	{			
 		if (ch == '\r') 
 		{
@@ -499,7 +499,7 @@ void preprocess()
 			handle_directive();
 			continue;
 		}
-		if(ch==' ' || ch=='\t' || ch=='\r')
+		if(ch==' ' || ch=='\t' || ch=='\r' || ch=='\f' || ch=='\v')
 		  skip_white_space();
 		else if(ch == '/')
 		{

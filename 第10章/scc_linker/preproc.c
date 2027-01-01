@@ -203,7 +203,11 @@ static TokVec tokenize_pp(const char *s,Dis *dis){
 static char *stringify_tokens(const TokVec *arg){
     PBuf b; pb_init(&b); pb_ch(&b,'"');
     int k; for(k=0;k<arg->n;k++){
-        if(k) pb_ch(&b,' ');
+        if(k){
+            const char *pt=arg->a[k-1].text, *ct=arg->a[k].text;
+            if(strcmp(pt,".") && strcmp(ct,".") && strcmp(pt,"->") && strcmp(ct,"->"))
+                pb_ch(&b,' ');
+        }
         const char *t=arg->a[k].text; int j;
         for(j=0;t[j];j++){ char c=t[j]; if(c=='"'||c=='\\') pb_ch(&b,'\\'); pb_ch(&b,c); }
     }

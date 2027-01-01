@@ -363,7 +363,60 @@ void external_declaration(int l)
  * < initializer>::=<assignment_expression>
  **********************************************************/
 static void initializer_rec(Type *type, int c, Section *sec);
+static void initializer_string(Type *type, int c, Section *sec);
 static int try_const_expr(long long *out);
+static int decl_peek_next_token(void);
+static int token_is_typedef(int v);
+
+/* Copy a global aggregate produced by a compound literal (or parenthesized
+ * expression) into a global initializer target, including data relocations. */
+static void initializer_copy_global(Type *type, int c, Section *sec)
+{
+	Section *src = NULL;
+	int size, align, src_off, old_bytes, nrel, i;
+	Operand *op = optop;
+
+	if (!sec)
+		return;
+	if ((op->r & (SC_VALMASK | SC_LVAL)) != (SC_GLOBAL | SC_LVAL) ||
+	    !(op->r & SC_SYM))
+		error("全局变量必须用常量初始化");
+	if (op->sym == sym_sec_data)
+		src = sec_data;
+	else if (op->sym == sym_sec_rdata)
+		src = sec_rdata;
+	else
+		error("全局变量必须用常量初始化");
+	src_off = (int)op->value;
+	size = type_size(type, &align);
+	if (size < 0)
+		size = 0;
+	if (size > 0 && src && src_off >= 0 && src_off + size <= src->data_offset)
+		memcpy(sec->data + c, src->data + src_off, size);
+	if (sec_rel && sec_rel->data_offset > 0 && size > 0 && src)
+	{
+		old_bytes = sec_rel->data_offset;
+		nrel = old_bytes / (int)sizeof(CoffReloc);
+		if (nrel > 0)
+		{
+			CoffReloc *snap = (CoffReloc *)malloc(old_bytes);
+			memcpy(snap, sec_rel->data, old_bytes);
+			for (i = 0; i < nrel; i++)
+			{
+				int roff = (int)snap[i].offset;
+				if ((int)snap[i].section == (int)src->index &&
+				    roff >= src_off && roff < src_off + size)
+				{
+					CoffReloc *nr = (CoffReloc *)section_ptr_add(sec_rel, sizeof(CoffReloc));
+					*nr = snap[i];
+					nr->offset = (DWORD)(c + (roff - src_off));
+				}
+			}
+			free(snap);
+		}
+	}
+	operand_pop();
+}
 
 static void initializer_array(Type *type, int c, Section *sec)
 {
@@ -373,11 +426,11 @@ static void initializer_array(Type *type, int c, Section *sec)
 	count = type->ref->c;
 	elem = type->ref->type;
 	type_size(&elem, &ealign);
-	type_size(&elem, &ealign);
 	esize = type_size(&elem, &ealign);
 	get_token(); /* '{' */
 	while (token != TK_END && token != TK_EOF)
 	{
+		int range_end = -1;
 		if (token == TK_OPENBR)
 		{
 			int ix = 0;
@@ -393,17 +446,76 @@ static void initializer_array(Type *type, int c, Section *sec)
 				ix = s ? s->c : 0;
 				get_token();
 			}
+			if (token == TK_ELLIPSIS)
+			{
+				int ex = ix;
+				get_token();
+				if (token == TK_CINT)
+				{
+					ex = tkvalue;
+					get_token();
+				}
+				else if (token >= TK_IDENT)
+				{
+					Symbol *s = sym_search(token);
+					ex = s ? s->c : ix;
+					get_token();
+				}
+				range_end = ex;
+			}
 			skip(TK_CLOSEBR);
 			skip(TK_ASSIGN);
 			idx = ix;
 		}
-		if (idx < count)
-			initializer_rec(&elem, c + idx * esize, sec);
+		if (range_end >= idx && idx < count)
+		{
+			int first = idx;
+			int last = range_end;
+			int j;
+			if (last >= count)
+				last = count - 1;
+			if (sec)
+			{
+				Operand saved;
+				assignment_expression();
+				saved = *optop;
+				operand_pop();
+				for (j = first; j <= last; j++)
+				{
+					operand_push(&saved.type, saved.r, saved.value);
+					optop->sym = saved.sym;
+					init_variable(&elem, sec, c + j * esize, 0);
+				}
+			}
+			else
+			{
+				int keep;
+				void *snap;
+				tok_capture_begin();
+				initializer_rec(&elem, c + first * esize, sec);
+				tok_capture_stop();
+				keep = tok_capture_count() - 1;
+				snap = tok_capture_save(keep);
+				for (j = first + 1; j <= last; j++)
+				{
+					tok_snap_replay_tail(snap);
+					initializer_rec(&elem, c + j * esize, sec);
+				}
+				tok_snap_free(snap);
+			}
+			idx = last + 1;
+		}
 		else
 		{
-			initializer_rec(&elem, c, sec);
+			if (idx < count)
+				initializer_rec(&elem, c + idx * esize, sec);
+			else
+			{
+				assignment_expression();
+				operand_pop();
+			}
+			idx++;
 		}
-		idx++;
 		if (token == TK_COMMA)
 		{
 			get_token();
@@ -425,6 +537,11 @@ static void initializer_flat(Type *type, int c, Section *sec)
 	{
 		Type elem = type->ref->type;
 		int esize, ealign, cnt, i;
+		if (token == TK_CSTR)
+		{
+			initializer_string(type, c, sec);
+			return;
+		}
 		cnt = type->ref->c;
 		type_size(&elem, &ealign);
 		esize = type_size(&elem, &ealign);
@@ -433,10 +550,16 @@ static void initializer_flat(Type *type, int c, Section *sec)
 			if (i > 0)
 			{
 				if (token == TK_COMMA)
+				{
 					get_token();
+					if (token == TK_END || token == TK_CLOSEBR)
+						break;
+				}
 				else
 					break;
 			}
+			if (token == TK_END || token == TK_CLOSEBR)
+				break;
 			initializer_flat(&elem, c + i * esize, sec);
 		}
 	}
@@ -465,6 +588,36 @@ static void initializer_flat(Type *type, int c, Section *sec)
 	}
 }
 
+static void initializer_anon_group(Symbol *first, int c, Section *sec)
+{
+	int gid = first->anon_group;
+	int base = first->c;
+	Symbol *head = (Symbol *)mallocz(sizeof(Symbol));
+	Symbol *tail = head;
+	Symbol *m, *copy;
+	Type ft;
+
+	for (m = first; m != NULL && m->anon_group == gid; m = m->next)
+	{
+		copy = (Symbol *)mallocz(sizeof(Symbol));
+		copy->v = m->v;
+		copy->type = m->type;
+		copy->c = m->c - base;
+		copy->init_skip = m->init_skip;
+		tail->next = copy;
+		tail = copy;
+	}
+	ft.t = first->anon_group_union ? T_UNION : T_STRUCT;
+	ft.ref = head;
+	initializer_rec(&ft, c + base, sec);
+	while (head)
+	{
+		m = head->next;
+		free(head);
+		head = m;
+	}
+}
+
 static void initializer_struct(Type *type, int c, Section *sec)
 {
 	Symbol *mem;
@@ -477,32 +630,66 @@ static void initializer_struct(Type *type, int c, Section *sec)
 		if (token == TK_DOT)
 		{
 			int name;
+			int off = 0;
+			int bt;
+			Type *cur = type;
 			Symbol *target = NULL;
-			get_token();
-			name = token;
-			if (name < TK_IDENT)
-				expect("成员变量名");
-			get_token();
-			skip(TK_ASSIGN);
-			for (target = type->ref->next; target != NULL; target = target->next)
+			Symbol *top_target = NULL;
+			for (;;)
 			{
-				if ((target->v & ~SC_MEMBER) == name)
-					break;
+				bt = cur->t & T_BTYPE;
+				if (bt != T_STRUCT && bt != T_UNION)
+					error("成员指示符只能用于结构体或联合体");
+				get_token();
+				name = token;
+				if (name < TK_IDENT)
+					expect("成员变量名");
+				get_token();
+				for (target = cur->ref ? cur->ref->next : NULL; target != NULL; target = target->next)
+				{
+					if ((target->v & ~SC_MEMBER) == name)
+						break;
+				}
+				if (!target)
+					error("没有此成员变量: %s", get_tkstr(name));
+				off += target->c;
+				if (!top_target)
+					top_target = target;
+				if (token == TK_DOT)
+				{
+					cur = &target->type;
+					continue;
+				}
+				break;
 			}
-			if (!target)
-				error("没有此成员变量: %s", get_tkstr(name));
-			initializer_rec(&target->type, c + target->c, sec);
-			mem = target->next;
+			skip(TK_ASSIGN);
+			initializer_rec(&target->type, c + off, sec);
+			mem = top_target->next;
 		}
 		else
 		{
 			if (mem)
 			{
-				initializer_rec(&mem->type, c + mem->c, sec);
-				if ((type->t & T_BTYPE) == T_UNION)
-					mem = NULL;
+				if (token == TK_BEGIN && mem->anon_group)
+				{
+					int gid = mem->anon_group;
+					initializer_anon_group(mem, c, sec);
+					if ((type->t & T_BTYPE) == T_UNION)
+						mem = NULL;
+					else
+					{
+						while (mem && mem->anon_group == gid)
+							mem = mem->next;
+					}
+				}
 				else
-					mem = mem->next;
+				{
+					initializer_rec(&mem->type, c + mem->c, sec);
+					if ((type->t & T_BTYPE) == T_UNION)
+						mem = NULL;
+					else
+						mem = mem->next;
+				}
 			}
 			else
 			{
@@ -604,6 +791,89 @@ static void initializer_string(Type *type, int c, Section *sec)
 	}
 }
 
+static void initializer_zero_local(Type *type, int c)
+{
+	int size, align, i;
+	Type ct;
+	size = type_size(type, &align);
+	if (size <= 0)
+		return;
+	ct.t = T_CHAR;
+	ct.ref = NULL;
+	for (i = 0; i < size; i++)
+	{
+		operand_push(&ct, SC_GLOBAL, 0);
+		init_variable(&ct, NULL, c + i, 0);
+	}
+}
+
+static int initializer_paren_is_aggregate(void)
+{
+	int result = 0;
+	int depth = 0;
+	if (token != TK_OPENPA)
+		return 0;
+	tok_capture_begin();
+	get_token(); /* '(' */
+	depth = 1;
+	while (depth > 0 && token != TK_EOF)
+	{
+		int t = token;
+		if (t == KW_STRUCT || t == KW_UNION)
+			result = 1;
+		else if (t >= TK_IDENT)
+		{
+			Symbol *sym = sym_search(t);
+			if (token_is_typedef(t))
+			{
+				if (sym && (((sym->type.t & T_BTYPE) == T_STRUCT) ||
+				            ((sym->type.t & T_BTYPE) == T_UNION)))
+					result = 1;
+			}
+			else if (sym && (((sym->type.t & T_BTYPE) == T_STRUCT) ||
+			                 ((sym->type.t & T_BTYPE) == T_UNION)))
+				result = 1;
+		}
+		get_token();
+		if (t == TK_OPENPA)
+			depth++;
+		else if (t == TK_CLOSEPA)
+			depth--;
+	}
+	tok_capture_rewind();
+	return result;
+}
+
+static int initializer_is_flat_aggregate(Type *type)
+{
+	int bt = type->t & T_BTYPE;
+	if (bt != T_STRUCT && bt != T_UNION)
+		return 0;
+	if (token == TK_BEGIN)
+		return 0;
+	if (token == TK_STAR)
+		return 0;
+	if (token == TK_OPENPA && initializer_paren_is_aggregate())
+		return 0;
+	if (token >= TK_IDENT)
+	{
+		Symbol *s = sym_search(token);
+		int sbt;
+		if (!s)
+			return 1;
+		sbt = s->type.t & T_BTYPE;
+		if (sbt == T_STRUCT || sbt == T_UNION)
+			return 0;
+		if (sbt == T_PTR)
+		{
+			int nxt = decl_peek_next_token();
+			if (nxt == TK_POINTSTO || nxt == TK_DOT || nxt == TK_OPENBR)
+				return 0;
+		}
+	}
+	return 1;
+}
+
 static void initializer_rec(Type *type, int c, Section *sec)
 {
 	int bt = type->t & T_BTYPE;
@@ -616,19 +886,21 @@ static void initializer_rec(Type *type, int c, Section *sec)
 		}
 		if (token == TK_BEGIN)
 		{
+			if (!sec)
+				initializer_zero_local(type, c);
 			initializer_array(type, c, sec);
 			return;
 		}
-		if (sec)
+		if ((sec || token != TK_OPENPA) && token != TK_OPENPA)
 		{
-			long long cv;
-			if (try_const_expr(&cv))
-			{
-				Type it = int_type;
-				operand_push(&it, SC_GLOBAL, cv);
-				init_variable(type, sec, c, 0);
-				return;
-			}
+			initializer_flat(type, c, sec);
+			return;
+		}
+		if (sec && token == TK_OPENPA && initializer_paren_is_aggregate())
+		{
+			assignment_expression();
+			initializer_copy_global(type, c, sec);
+			return;
 		}
 		if (sec && ((bt == T_STRUCT || bt == T_UNION) || bt == T_ARRAY))
 		{
@@ -643,7 +915,15 @@ static void initializer_rec(Type *type, int c, Section *sec)
 	{
 		if (token == TK_BEGIN)
 		{
+			if (!sec)
+				initializer_zero_local(type, c);
 			initializer_struct(type, c, sec);
+			return;
+		}
+		if (sec && token == TK_OPENPA && initializer_paren_is_aggregate())
+		{
+			assignment_expression();
+			initializer_copy_global(type, c, sec);
 			return;
 		}
 		if (sec)
@@ -651,8 +931,23 @@ static void initializer_rec(Type *type, int c, Section *sec)
 			initializer_flat(type, c, sec);
 			return;
 		}
+		if (initializer_is_flat_aggregate(type))
+		{
+			initializer_flat(type, c, NULL);
+			return;
+		}
 		assignment_expression();
 		init_variable(type, sec, c, 0);
+		return;
+	}
+	if (token == TK_BEGIN)
+	{
+		/* C99 permits extra braces around scalar initializers. */
+		get_token();
+		initializer_rec(type, c, sec);
+		if (token == TK_COMMA)
+			get_token();
+		skip(TK_END);
 		return;
 	}
 	if (sec)
@@ -906,6 +1201,7 @@ int type_specifier(Type *type)
  **********************************************************/
 static int struct_decl_is_union;
 static int struct_decl_maxsize;
+static int anon_group_next_id;
 
 void struct_specifier(Type *type)
 {
@@ -1034,12 +1330,16 @@ void struct_declaration(int *maxalign,int *offset,Symbol ***ps)
 		}
 		{
 			int first_child = 1;
+			int gid = ++anon_group_next_id;
+			int group_union = ((btype.t & T_BTYPE) == T_UNION);
 			for (cs = child ? child->next : NULL; cs != NULL; cs = cs->next)
 			{
 				copy = sym_push((cs->v & ~SC_MEMBER) | SC_MEMBER,
 				                &cs->type, 0, base_off + cs->c);
 				copy->init_skip = cs->init_skip ||
-					(((btype.t & T_BTYPE) == T_UNION) && !first_child);
+					(group_union && !first_child);
+				copy->anon_group = gid;
+				copy->anon_group_union = group_union;
 				**ps = copy;
 				*ps = &copy->next;
 				first_child = 0;
@@ -1084,6 +1384,8 @@ void struct_declaration(int *maxalign,int *offset,Symbol ***ps)
 		if (!(is_bitfield && v == 0))
 		{
 			size = type_size(&type1, &align);
+			if ((type1.t & T_ARRAY) && type1.ref && type1.ref->c < 0)
+				size = 0; /* flexible array member */
 			if (force_align & ALIGN_SET)
 				align = force_align & ~ALIGN_SET;
 			if (align < 1)
