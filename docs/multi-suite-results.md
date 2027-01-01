@@ -10,21 +10,29 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，结构体 ABI、可变参数与 64 位字面量轮后）：
+当前基线（macos 分支，M6 多行函数宏、字符串化空白与 stdatomic 头轮后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 33 | 33 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 35 | 35 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 85 | 37 | 10 | 18 | 3 |
+| `tinycc/tests/tests2` | 150 | 87 | 35 | 10 | 18 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| **合计** | **504** | **439** | **37** | **10** | **18** | **3** |
+| **合计** | **506** | **443** | **35** | **10** | **18** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
-- tinycc/tests2：输出不匹配（18）、缺少类型区分符（11：`inline`/`_Alignas`/`_Atomic`/`typeof`/`__thread` 等 C11/GNU 声明）、链接失败（10，其中 7 项为缺 `main` 的负向/驱动类用例）、缺少标识符或常量（4）、类型尺寸未知（4）、其他（18，含未声明标识符/`__FUNCTION__`/switch 语法等）。
+- tinycc/tests2：输出不匹配（18）、缺少类型区分符（10：`inline`/`_Alignas`/`_Atomic`/`typeof`/`__thread` 等 C11/GNU 声明）、链接失败（10，其中 7 项为缺 `main` 的负向/驱动类用例）、缺少标识符或常量（4）、类型尺寸未知（4）、其他（17，含未声明标识符/`__FUNCTION__`/switch 语法等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
+
+本轮修复（M6 预处理器：多行函数宏调用、`#` 空白保持与 `stdatomic.h`）：
+
+- 修复函数宏调用跨物理行的预处理：非指令代码行若检测到尚未闭合的函数式宏实参括号，则继续收集后续物理行直到实参闭合，并累计额外物理行以保持后续 `__LINE__` 和逻辑行号正确；修复 `136_atomic_gcc_style.c` 等带换行的 `__atomic_compare_exchange_n(...)` 调用未被宏展开的问题。
+- 预处理 token（`Tok`/`TokNode`）新增 `ws` 首部空白标志，贯穿词法切分、宏实参收集、参数替换与 token 粘贴；`#` 字符串化只在原始 token 间存在空白时输出一个空格，不再给 `!success`、`__atomic_load_n(&x, ...)` 等插入多余空格。
+- 补齐内置 `stdatomic.h`：加入 include guard、`atomic_*` 常用别名、`atomic_flag`、`atomic_init/load/store[_explicit]`、C11 fence 函数入口以及 GCC 风格 `__atomic_load_n`/`__atomic_store_n`/`__atomic_compare_exchange_n`/`__atomic_signal_fence`/`__atomic_thread_fence` 宏，使无多线程运行时的标准头用例可编译、链接并正确执行单线程语义。
+- 新增回归 `tests/scc_suite/advanced/20_stdatomic_header.c` 与 `tests/scc_suite/advanced/21_preproc_multiline_stringify.c`，覆盖跨行函数宏调用、逻辑行号、`#` 字符串化空白保持、原子 load/store/compare-exchange 与 fence 函数指针；测试避开 PE 后端不支持的 `++`/复合赋值以保持 PE compile/link-only 通过。
+- 影响：c-testsuite 保持 220/220；tests/scc_suite 33→35；TinyCC tests2 85→87（136_atomic_gcc_style、151_atomic_header 通过）；wacc 101/101；多套件合计 439/504→443/506；PE `run_scc_suite.sh` 43/47→45/49（4 项既有 PE 限制不变）。
 
 本轮修复（结构体按值 ABI、可变参数与 64 位整型字面量）：
 

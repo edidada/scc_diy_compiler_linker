@@ -32,7 +32,8 @@
 - 剩余 1 个失败分类：00204 对结构体返回函数调用结果直接做成员访问（`fr_hfa11().a`）仍报缺少左值。
 - 结构体 ABI 与可变参数轮（结构体按值参数/隐藏 sret 返回、结构体变参缓冲与 `__builtin_va_start`/`__builtin_va_arg`、long double 结构体字段与 x87 80 位全局初始化、64 位十六/八/十进制整型字面量按值选择类型、成员访问 `->` 后恢复左值取消）后：c-testsuite `219→220/220` 全部通过（00204 通过）；`FAIL_COMPILE=0`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
 - 当前剩余失败分类：无（c-testsuite `tests/single-exec` 220/220）。
-- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 43/47 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
+- M6 预处理器与标准头补充（跨物理行函数宏调用、`#` 字符串化保留原始 token 空白、`stdatomic.h` 原子 load/store/compare-exchange 与 fence）：c-testsuite 保持 `220/220`；`tests/scc_suite` 33→35；TinyCC tests2 85→87（136_atomic_gcc_style、151_atomic_header 通过）；wacc 101/101；多套件合计 `439/504→443/506`。
+- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 45/49 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
 
 ## 里程碑
 
@@ -45,6 +46,7 @@
 - [x] 最小标准头补齐固定宽度整数类型、`setjmp`/`pthread`/`semaphore` ABI 尺寸、`float.h`/`limits.h`/`errno.h`/`signal.h` 与 `sys/mman.h` 等声明（Linux ELF/TinyCC 头文件用例）。
 - [x] 预处理 token 级重扫：函数宏展开结果可与后续 `(` 跨边界再次展开（`CAT(A,B)(x)` 类），`##` 空参数/占位符 pasting 不再与后续 token 粘连；`#include` 头文件名不再被 token 空格拆开。
 - [x] 命名可变参数宏（`#define M(first, rest...)`）将 `rest` 正确绑定为全部可变实参，不再误占固定形参槽；内置剥离 GNU `__attribute__((...))` 以兼容属性语法（00210）。
+- [x] 函数宏调用可跨物理行收集实参并保持逻辑行号；`#` 字符串化按预处理 token 记录的首部空白还原原始间距（`!success`、`foo(1, 2)` 不插入多余空格）；`stdatomic.h` 提供 `_Atomic` 别名、fence 入口及 `__atomic_load_n`/`__atomic_store_n`/`__atomic_compare_exchange_n` 宏。
 - 验收：当前预处理阶段失败为 0（不再有 `FAIL_PREPROCESSOR`）；总通过数 `93/220`，剩余失败为 M7-M10 的语法/类型/运行时缺口。
 
 ### M7 声明符与类型系统
