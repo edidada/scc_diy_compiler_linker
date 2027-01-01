@@ -8,6 +8,7 @@ int loc;						// 局部变量在栈中位置
 int func_begin_ind;				// 函数开始指令
 int func_ret_sub;				// 函数返回释放栈空间大小
 Symbol *sym_sec_rdata;			// 只读节符号
+Symbol *sym_sec_data;			// 数据节符号
 Operand opstack[OPSTACK_SIZE];  // 操作数栈
 Operand *optop;					// 操作数栈栈顶
 
@@ -1017,7 +1018,7 @@ Section *allocate_storage(Type *type, int r, int has_init, int v, int *addr)
 		if (v==0) //常量字符串
 		{
             operand_push(type, SC_GLOBAL | SC_SYM, *addr);
-            optop->sym = sym_sec_rdata;
+            optop->sym = (sec == sec_data) ? sym_sec_data : sym_sec_rdata;
         }
 	} 
 	return sec;

@@ -9,6 +9,9 @@ PT cases[] = { 1, 2, 3, 4, 5, 6, 7, 8 };
 struct U { int a, b; union { int c; int d; }; struct { int x, y; } p; };
 struct U u = { 1, 2, 3, { 4, 5 } };
 
+struct CL { int a; int b; };
+struct CL *gcl = &(struct CL){ 3, 4 };
+
 int main()
 {
     wchar_t s[] = L"hi你好";
@@ -30,6 +33,13 @@ int main()
             sum = sum + i;
         if (sum != 6)
             return 6;
+    }
+    if (gcl->a != 3 || gcl->b != 4)
+        return 7;
+    {
+        struct CL *lcl = &(struct CL){ 5, 6 };
+        if (lcl->a != 5 || lcl->b != 6)
+            return 8;
     }
     return 0;
 }

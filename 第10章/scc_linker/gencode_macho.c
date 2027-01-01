@@ -10,6 +10,7 @@ int loc;
 int func_begin_ind;
 int func_ret_sub;
 Symbol *sym_sec_rdata;
+Symbol *sym_sec_data;
 Operand opstack[OPSTACK_SIZE];
 Operand *optop;
 
@@ -1072,7 +1073,7 @@ Section *allocate_storage(Type *type, int r, int has_init, int v, int *addr)
 
         if (v == 0) {
             operand_push(type, SC_GLOBAL | SC_SYM, *addr);
-            optop->sym = sym_sec_rdata;
+            optop->sym = (sec == sec_data) ? sym_sec_data : sym_sec_rdata;
         }
     }
     return sec;

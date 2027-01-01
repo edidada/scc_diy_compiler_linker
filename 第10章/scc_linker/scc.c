@@ -69,6 +69,7 @@ void init ()
    	stack_init(&local_sym_stack,8);
 	stack_init(&global_sym_stack,8);
 	sym_sec_rdata = sec_sym_put(".rdata",0);
+	sym_sec_data = sec_sym_put(".data",0);
 
 	int_type.t = T_INT;
     char_pointer_type.t = T_CHAR;

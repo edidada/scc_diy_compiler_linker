@@ -244,6 +244,7 @@ typedef struct Symbol
 
 extern Type char_pointer_type, int_type,default_func_type;
 extern Symbol *sym_sec_rdata;
+extern Symbol *sym_sec_data;
 Symbol *struct_search(int v);
 Symbol *sym_search(int v);
 Symbol *sym_direct_push(Stack *ss, int v, Type *type, int c);

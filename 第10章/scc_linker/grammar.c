@@ -3,6 +3,7 @@
 #include "scc.h"
 int syntax_state;
 int syntax_level;
+static int global_init_depth;
 
 /***********************************************************
  * 功能:	解析翻译单位
@@ -666,7 +667,11 @@ static void initializer_rec(Type *type, int c, Section *sec)
 
 void initializer(Type *type, int c, Section *sec)
 {
+	if (sec)
+		global_init_depth++;
 	initializer_rec(type, c, sec);
+	if (sec)
+		global_init_depth--;
 }
 
 /***********************************************************
@@ -2761,11 +2766,37 @@ void primary_expression()
 			if (token != TK_CLOSEPA)
 				abstract_declarator(&ct);
 			skip(TK_CLOSEPA);
-			unary_expression();
-			if (optop->r & SC_LVAL)
-				load_1(REG_ANY, optop);
-			optop->type = ct;
-			optop->r &= ~SC_LVAL;
+			if (token == TK_BEGIN)
+			{
+				/* C99 compound literal: (type){ initializer-list } */
+				int caddr, calign, csize;
+				Section *csec;
+				if (global_init_depth > 0)
+				{
+					csec = allocate_storage(&ct, SC_GLOBAL, 1, 0, &caddr);
+					csize = type_size(&ct, &calign);
+					initializer(&ct, caddr, csec);
+					/* allocate_storage left a global symbol operand at optop */
+					optop->type = ct;
+					optop->r = (optop->r & ~SC_VALMASK) | SC_GLOBAL | SC_SYM | SC_LVAL;
+				}
+				else
+				{
+					allocate_storage(&ct, SC_LOCAL, 0, 0, &caddr);
+					(void)type_size(&ct, &calign);
+					initializer(&ct, caddr, NULL);
+					operand_push(&ct, SC_LOCAL | SC_LVAL, caddr);
+				}
+				(void)csize;
+			}
+			else
+			{
+				unary_expression();
+				if (optop->r & SC_LVAL)
+					load_1(REG_ANY, optop);
+				optop->type = ct;
+				optop->r &= ~SC_LVAL;
+			}
 		}
 		else
 		{
