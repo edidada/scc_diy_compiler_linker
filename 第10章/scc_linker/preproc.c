@@ -989,6 +989,13 @@ static char *concat_strings(const char *s){
 FILE *preprocess_open(const char *fname){
     char *raw;
     pp_counter=0;
+#if defined(SCC_TARGET_ELF)
+    define_macro("__SCC_ELF__ 1", 1, "<builtin>");
+#elif defined(SCC_TARGET_MACHO)
+    define_macro("__SCC_MACHO__ 1", 1, "<builtin>");
+#else
+    define_macro("__SCC_PE__ 1", 1, "<builtin>");
+#endif
     define_macro("__LP64__ 1", 1, "<builtin>");
     define_macro("__x86_64__ 1", 1, "<builtin>");
     define_macro("__linux__ 1", 1, "<builtin>");

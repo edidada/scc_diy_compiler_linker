@@ -10,21 +10,30 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，M7/M8 `_Generic` 类型系统补充轮后）：
+当前基线（macos 分支，无符号整数转换与运算语义补充轮后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 28 | 28 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 29 | 29 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 215 | 2 | 1 | 2 | 0 |
-| `tinycc/tests/tests2` | 150 | 69 | 38 | 12 | 31 | 3 |
+| `tinycc/tests/tests2` | 150 | 71 | 38 | 12 | 29 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| **合计** | **499** | **413** | **40** | **13** | **33** | **3** |
+| **合计** | **500** | **416** | **40** | **13** | **31** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：空结构体初始化/复合字面量初始化器（1：00216）；浮点用例已能通过声明/链接阶段，剩余为实际浮点运算/SSE ABI 与 `%f` 输出（00174 链接缺 `sin`、00175/00195 输出不匹配、00204 缺少左值）。
-- tinycc/tests2：输出不匹配（31，包含可编译但 ABI/输出或未实现浮点运算的用例）、缺少类型区分符（11：`inline`/`_Alignas`/`_Atomic`/`typeof` 等 C11/GNU 声明）、缺少标识符或常量（5，GNU 扩展/指定初始化器）、链接失败（12，含缺 `main` 的负向用例、`__atomic_*` 等未实现内建）、其他编译错误（类型尺寸未知 4、VLA 未声明 2、其他 8）。
+- tinycc/tests2：输出不匹配（29，包含可编译但 ABI/输出或未实现浮点运算的用例）、缺少类型区分符（11：`inline`/`_Alignas`/`_Atomic`/`typeof` 等 C11/GNU 声明）、缺少标识符或常量（5，GNU 扩展/指定初始化器）、链接失败（12，含缺 `main` 的负向用例、`__atomic_*` 等未实现内建）、其他编译错误（类型尺寸未知 4、VLA 未声明 2、其他 8）。
 - wacc：全部 101 个 valid 用例通过，无失败。
+
+本轮修复（无符号整数转换与运算语义）：
+
+- 词法层跟踪整型常量的 `u`/`U` 与 `L`/`LL` 后缀组合，token 快照同步保存无符号标志；语法层为字面量设置 `T_QUNSIGNED`，使 `1U`、`0x80000000U` 等类型正确。
+- ELF/Mach-O 后端按类型选择内存扩展：`unsigned char`/`unsigned short`/`unsigned int` 读取零扩展，`char`/`short`/`int` 读取符号扩展；函数返回值按返回类型做零/符号扩展。
+- 显式强制类型转换接入 `gen_cast`，按目标宽度与符号性截断并扩展（PE 后端保留最小实现，Windows 构建不受影响）。
+- 二元整数运算按 C 常用算术转换确定 32/64 位宽度与无符号性：无符号除/模使用 `div`，无符号比较使用 `setb/setbe/seta/setae`，无符号右移使用逻辑移位，有符号右移使用算术移位，结果按目标宽度回绕/扩展；同时记录 `long long`/无符号结果类型。
+- 新增回归 `tests/scc_suite/advanced/15_unsigned_integer_semantics.c`；补充目标宏 `__SCC_ELF__`/`__SCC_MACHO__`/`__SCC_PE__`，PE 后端跳过该用例的运行值检查，仍做编译/链接验证。
+- 影响：TinyCC tests2 `69→71`（`61_integers`、`142_int_conversion` 通过），c-testsuite 保持 215/220，tests/scc_suite 28→29，wacc 101/101，多套件合计 413/499→416/500；PE `run_scc_suite.sh` 38/42→39/43（4 项既有 PE 限制不变）。
 
 本轮修复（M7/M8 类型系统：C11 `_Generic` 泛型选择）：
 

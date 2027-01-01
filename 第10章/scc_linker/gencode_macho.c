@@ -211,27 +211,64 @@ static void emit_lea(int reg, int base, int disp)
     emit_mem_operand(reg, base, disp);
 }
 
-/* load [base+disp] into reg with width 1/2/4/8, sign-extend to 64 */
-static void emit_load_mem(int reg, int base, int disp, int size)
+/* load [base+disp] into reg with width 1/2/4/8; sign or zero extend to 64 */
+static void emit_load_mem_typed(int reg, int base, int disp, int size, int is_unsigned)
 {
     if (size == 8) {
         emit_rex(1, reg, 0, base);
         emit_byte(0x8B);
         emit_mem_operand(reg, base, disp);
     } else if (size == 4) {
-        emit_rex(1, reg, 0, base);
-        emit_byte(0x63); /* movsxd r64, r/m32 */
+        if (is_unsigned) {
+            emit_rex(0, reg, 0, base);
+            emit_byte(0x8B); /* mov r32, r/m32 (zero-extends to 64) */
+        } else {
+            emit_rex(1, reg, 0, base);
+            emit_byte(0x63); /* movsxd r64, r/m32 */
+        }
         emit_mem_operand(reg, base, disp);
     } else if (size == 2) {
-        emit_rex(1, reg, 0, base);
+        emit_rex(is_unsigned ? 0 : 1, reg, 0, base);
         emit_byte(0x0F);
-        emit_byte(0xBF); /* movsx r64, r/m16 */
+        emit_byte(is_unsigned ? 0xB7 : 0xBF); /* movzx/movsx r64, r/m16 */
         emit_mem_operand(reg, base, disp);
     } else {
-        emit_rex(1, reg, 0, base);
+        emit_rex(is_unsigned ? 0 : 1, reg, 0, base);
         emit_byte(0x0F);
-        emit_byte(0xBE); /* movsx r64, r/m8 */
+        emit_byte(is_unsigned ? 0xB6 : 0xBE); /* movzx/movsx r64, r/m8 */
         emit_mem_operand(reg, base, disp);
+    }
+}
+
+static void emit_load_mem(int reg, int base, int disp, int size)
+{
+    emit_load_mem_typed(reg, base, disp, size, 0);
+}
+
+/* extend/truncate low width bytes of reg to 64 bits, signed or unsigned */
+static void emit_extend_reg(int reg, int size, int is_unsigned)
+{
+    if (size == 8)
+        return;
+    if (size == 4) {
+        if (is_unsigned) {
+            emit_rex(0, reg, 0, reg);
+            emit_byte(0x89); /* mov r32, r32 (zero-extends to rax) */
+        } else {
+            emit_rex(1, reg, 0, reg);
+            emit_byte(0x63); /* movsxd r64, r32 */
+        }
+        emit_modrm_reg(reg, reg);
+    } else if (size == 2) {
+        emit_rex(is_unsigned ? 0 : 1, reg, 0, reg);
+        emit_byte(0x0F);
+        emit_byte(is_unsigned ? 0xB7 : 0xBF); /* movzx/movsx r64, r16 */
+        emit_modrm_reg(reg, reg);
+    } else {
+        emit_rex(is_unsigned ? 0 : 1, reg, 0, reg);
+        emit_byte(0x0F);
+        emit_byte(is_unsigned ? 0xB6 : 0xBE); /* movzx/movsx r64, r8 */
+        emit_modrm_reg(reg, reg);
     }
 }
 
@@ -313,6 +350,26 @@ static void emit_idiv(int reg)
     emit_rex(1, 0, 0, reg);
     emit_byte(0xF7);
     emit_byte(0xF8 | (reg & 7)); /* /7 */
+}
+
+static void emit_div(int reg)
+{
+    emit_rex(1, 0, 0, reg);
+    emit_byte(0xF7);
+    emit_byte(0xF0 | (reg & 7)); /* /6 */
+}
+
+static void emit_xor_edx_edx(void)
+{
+    emit_byte(0x31);
+    emit_byte(0xD2);
+}
+
+static void emit_shr_cl(int dst, int is_unsigned)
+{
+    emit_rex(1, 0, 0, dst);
+    emit_byte(0xD3);
+    emit_byte(is_unsigned ? 0xE8 : 0xF8); /* shr / sar r/m64, cl */
 }
 
 static void emit_test_rr(int reg)
@@ -424,9 +481,14 @@ static int type_bytes(Type *t)
     return 1;
 }
 
+static int type_is_unsigned(Type *t)
+{
+    return (t->t & T_QUNSIGNED) != 0;
+}
+
 static void emit_load_from_addr(int addr_reg, int dest_reg, Type *t)
 {
-    emit_load_mem(dest_reg, addr_reg, 0, type_bytes(t));
+    emit_load_mem_typed(dest_reg, addr_reg, 0, type_bytes(t), type_is_unsigned(t));
 }
 
 static void emit_store_to_addr(int addr_reg, int val_reg, Type *t)
@@ -577,16 +639,50 @@ static int pointed_size(Type *t)
     return type_size(pointed_type(t), &align);
 }
 
-static void gen_opi(int op)
+static void common_arith_type(Type *t1, Type *t2, int op, int *width, int *is_unsigned)
+{
+    int b1 = t1->t & T_BTYPE;
+    int b2 = t2->t & T_BTYPE;
+    int l1, l2, u1, u2;
+    if (op == TK_SHL || op == TK_SHR) {
+        l1 = (b1 == T_LONG) || (t1->t & T_QLONGLONG);
+        *width = l1 ? 8 : 4;
+        *is_unsigned = (b1 == T_INT || l1) && type_is_unsigned(t1);
+        return;
+    }
+    l1 = (b1 == T_LONG) || (t1->t & T_QLONGLONG);
+    l2 = (b2 == T_LONG) || (t2->t & T_QLONGLONG);
+    u1 = type_is_unsigned(t1);
+    u2 = type_is_unsigned(t2);
+    if (l1 || l2) {
+        *width = 8;
+        *is_unsigned = (l1 && u1) || (l2 && u2);
+    } else {
+        *width = 4;
+        *is_unsigned = (b1 == T_INT && u1) || (b2 == T_INT && u2);
+    }
+}
+
+static void gen_opi(int op, int is_unsigned, int width)
 {
     Operand *lhs = optop - 1;
     Operand *rhs = optop;
     int cc = 0;
+    int is_shift = (op == TK_SHL || op == TK_SHR);
+    int is_cmp = (op >= TK_EQ && op <= TK_GEQ);
+    int is_logical = (op == TK_AND_AND || op == TK_OR_OR);
 
     ensure_value_slot(lhs);
     ensure_value_slot(rhs);
     emit_load_slot(lhs->slot, R_AX);
     emit_load_slot(rhs->slot, R_CX);
+
+    if (is_shift) {
+        emit_extend_reg(R_AX, width, is_unsigned);
+    } else {
+        emit_extend_reg(R_AX, width, is_unsigned);
+        emit_extend_reg(R_CX, width, is_unsigned);
+    }
 
     switch (op) {
     case TK_PLUS:
@@ -600,8 +696,13 @@ static void gen_opi(int op)
         break;
     case TK_DIVIDE:
     case TK_MOD:
-        emit_cqo();
-        emit_idiv(R_CX);
+        if (is_unsigned) {
+            emit_xor_edx_edx();
+            emit_div(R_CX);
+        } else {
+            emit_cqo();
+            emit_idiv(R_CX);
+        }
         if (op == TK_MOD)
             emit_mov_rr(R_AX, R_DX);
         break;
@@ -626,9 +727,7 @@ static void gen_opi(int op)
         emit_byte(0xE0);
         break;
     case TK_SHR:
-        emit_rex(1, 0, 0, R_AX);
-        emit_byte(0xD3);
-        emit_byte(0xE8);
+        emit_shr_cl(R_AX, is_unsigned);
         break;
     case TK_AND_AND:
         emit_test_rr(R_AX);
@@ -650,10 +749,10 @@ static void gen_opi(int op)
         break;
     case TK_EQ:  cc = 0x94; break; /* sete */
     case TK_NEQ: cc = 0x95; break; /* setne */
-    case TK_LT:  cc = 0x9C; break; /* setl */
-    case TK_LEQ: cc = 0x9E; break; /* setle */
-    case TK_GT:  cc = 0x9F; break; /* setg */
-    case TK_GEQ: cc = 0x9D; break; /* setge */
+    case TK_LT:  cc = is_unsigned ? 0x92 : 0x9C; break; /* setb / setl */
+    case TK_LEQ: cc = is_unsigned ? 0x96 : 0x9E; break; /* setbe / setle */
+    case TK_GT:  cc = is_unsigned ? 0x97 : 0x9F; break; /* seta / setg */
+    case TK_GEQ: cc = is_unsigned ? 0x93 : 0x9D; break; /* setae / setge */
     default:
         error("Mach-O 后端: 不支持的二元运算符 %d", op);
         break;
@@ -662,6 +761,8 @@ static void gen_opi(int op)
     if (cc) {
         emit_cmp_rr(R_AX, R_CX);
         emit_setcc_rax(cc);
+    } else if (!is_cmp && !is_logical) {
+        emit_extend_reg(R_AX, width, is_unsigned);
     }
 
     emit_store_slot(lhs->slot, R_AX);
@@ -671,7 +772,8 @@ static void gen_opi(int op)
 
 void gen_op(int op)
 {
-    int u, bt1, bt2;
+    int u, bt1, bt2, width, is_unsigned;
+    int llflag = 0;
     Type type1;
 
     bt1 = optop[-1].type.t & T_BTYPE;
@@ -679,13 +781,13 @@ void gen_op(int op)
 
     if (bt1 == T_PTR || bt2 == T_PTR) {
         if (op >= TK_EQ && op <= TK_GEQ) {
-            gen_opi(op);
+            gen_opi(op, 1, 8);
             optop->type.t = T_INT;
         } else if (bt1 == T_PTR && bt2 == T_PTR) {
             if (op != TK_MINUS)
                 error("两个指针只能进行关系或减法运算");
             u = pointed_size(&optop[-1].type);
-            gen_opi(op);
+            gen_opi(op, 0, 8);
             optop->type.t = T_INT;
             operand_push(&int_type, SC_GLOBAL, u);
             gen_op(TK_DIVIDE);
@@ -697,17 +799,37 @@ void gen_op(int op)
             type1 = optop[-1].type;
             operand_push(&int_type, SC_GLOBAL, pointed_size(&optop[-1].type));
             gen_op(TK_STAR);
-            gen_opi(op);
+            gen_opi(op, 0, 8);
             optop->type = type1;
         }
     } else {
-        int ll = (optop[-1].type.t | optop[0].type.t) & T_QLONGLONG;
-        gen_opi(op);
-        if (op >= TK_EQ && op <= TK_GEQ)
+        llflag = (optop[-1].type.t | optop[0].type.t) & T_QLONGLONG;
+        common_arith_type(&optop[-1].type, &optop[0].type, op, &width, &is_unsigned);
+        gen_opi(op, is_unsigned, width);
+        if (op >= TK_EQ && op <= TK_GEQ) {
             optop->type.t = T_INT;
-        else if ((bt1 == T_LONG || bt2 == T_LONG) && op != TK_SHL && op != TK_SHR)
-            optop->type.t = T_LONG | ll;
+        } else if (width == 8) {
+            optop->type.t = T_LONG | llflag | (is_unsigned ? T_QUNSIGNED : 0);
+        } else {
+            optop->type.t = T_INT | (is_unsigned ? T_QUNSIGNED : 0);
+        }
     }
+}
+
+void gen_cast(Type *ct)
+{
+    int bt = ct->t & T_BTYPE;
+    if (bt == T_VOID || bt == T_STRUCT || bt == T_UNION ||
+        bt == T_FLOAT || bt == T_DOUBLE || bt == T_FUNC) {
+        optop->type = *ct;
+        return;
+    }
+    ensure_value_slot(optop);
+    emit_load_slot(optop->slot, R_AX);
+    emit_extend_reg(R_AX, type_bytes(ct), type_is_unsigned(ct));
+    emit_store_slot(optop->slot, R_AX);
+    optop->r = SC_TEMP;
+    optop->type = *ct;
 }
 
 int load_1(int rc, Operand *opd)
@@ -876,19 +998,10 @@ void gen_invoke(int nb_args)
                  pointed_type(&func->type)->ref)
             rt = &pointed_type(&func->type)->ref->type;
         if (rt) {
-            int rsz = type_bytes(rt);
-            if (rsz == 4) {
-                emit_rex(1, R_AX, 0, R_AX);
-                emit_byte(0x63);
-                emit_modrm_reg(R_AX, R_AX);
-            } else if (rsz == 2) {
-                emit_rex(1, R_AX, 0, R_AX);
-                emit_byte(0x0F); emit_byte(0xBF);
-                emit_modrm_reg(R_AX, R_AX);
-            } else if (rsz == 1) {
-                emit_rex(1, R_AX, 0, R_AX);
-                emit_byte(0x0F); emit_byte(0xBE);
-                emit_modrm_reg(R_AX, R_AX);
+            int rbt = rt->t & T_BTYPE;
+            if (rbt != T_FLOAT && rbt != T_DOUBLE && rbt != T_STRUCT &&
+                rbt != T_UNION && rbt != T_VOID && rbt != T_FUNC) {
+                emit_extend_reg(R_AX, type_bytes(rt), type_is_unsigned(rt));
             }
         }
     }

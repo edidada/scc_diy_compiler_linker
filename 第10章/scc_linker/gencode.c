@@ -280,6 +280,11 @@ void store(int r, Operand *opd)
  * rc:		寄存器类型
  * opd:		操作数指针
  **********************************************************/
+void gen_cast(Type *ct)
+{
+    optop->type = *ct;
+}
+
 int load_1(int rc, Operand *opd)
 {
 	int r;	

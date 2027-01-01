@@ -9,6 +9,7 @@ DynString sourcestr;			// 单词源码字符串
 int tkvalue;
 long long tkvalue64;					// 单词值(单词为整型常量)
 int tkint_long;					// 整型常量后缀: 0=int, 1=long, 2=long long
+int tkint_unsigned;				// 整型常量带 u/U 后缀
 char ch;						// 当前取到的源码字符
 int token;						// 单词编码
 int line_num;					// 行号
@@ -181,6 +182,7 @@ void parse_num()
 				lcnt++;
 		}
 		tkint_long = lcnt >= 2 ? 2 : (lcnt == 1 ? 1 : 0);
+		tkint_unsigned = (strchr(q, 'u') || strchr(q, 'U')) ? 1 : 0;
 	}
 	if (strchr(q, 'l') || strchr(q, 'L'))
 		tkvalue64 = (long long)val;
@@ -579,6 +581,7 @@ typedef struct SavedToken
 	int count;
 	int wide;
 	int num_long;
+	int num_unsigned;
 } SavedToken;
 
 static SavedToken *cap_tokens;
@@ -619,6 +622,7 @@ static void cap_record_current(void)
 	st->count = 0;
 	st->wide = tkstr_wide;
 	st->num_long = tkint_long;
+	st->num_unsigned = tkint_unsigned;
 	if (token == TK_CSTR || token == TK_CCHAR)
 	{
 		st->count = tkstr.count;
@@ -638,6 +642,7 @@ static void cap_restore_token(SavedToken *st)
 	tkvalue64 = st->value64;
 	tkstr_wide = st->wide;
 	tkint_long = st->num_long;
+	tkint_unsigned = st->num_unsigned;
 	if (st->data)
 	{
 		dynstring_reset(&tkstr);
@@ -709,6 +714,7 @@ static SavedToken snap_make_current(void)
 	st.count = 0;
 	st.wide = tkstr_wide;
 	st.num_long = tkint_long;
+	st.num_unsigned = tkint_unsigned;
 	if (token == TK_CSTR || token == TK_CCHAR)
 	{
 		st.count = tkstr.count;

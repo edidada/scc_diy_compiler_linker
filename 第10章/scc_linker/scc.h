@@ -398,6 +398,7 @@ extern int token;
 extern int tkvalue;
 extern long long tkvalue64;
 extern int tkint_long;
+extern int tkint_unsigned;
 extern int line_num;
 extern int output_type;
 int elf_hash(char *name);
@@ -542,6 +543,7 @@ void macho_release_operand_slot(Operand *opd);
 void macho_capture_operand(Operand *opd);
 void gen_push_lvalue_value(void);
 void gen_incdec_lvalue(int delta, int is_post);
+void gen_cast(Type *ct);
 void cancel_lvalue();
 void indirection();
 /*******************************oprand.h end****************************/

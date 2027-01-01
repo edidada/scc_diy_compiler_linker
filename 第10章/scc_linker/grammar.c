@@ -3116,10 +3116,13 @@ void primary_expression()
     case TK_CINT: 
         {
             Type num_type = int_type;
+            int lit_u = tkint_unsigned ? T_QUNSIGNED : 0;
             if (tkint_long == 1)
-                num_type.t = T_LONG;
+                num_type.t = T_LONG | lit_u;
             else if (tkint_long >= 2)
-                num_type.t = T_LONG | T_QLONGLONG;
+                num_type.t = T_LONG | T_QLONGLONG | lit_u;
+            else
+                num_type.t = T_INT | lit_u;
             operand_push(&num_type, SC_GLOBAL, tkvalue64);
         }
 		get_token();
@@ -3184,6 +3187,7 @@ void primary_expression()
 					load_1(REG_ANY, optop);
 				optop->type = ct;
 				optop->r &= ~SC_LVAL;
+				gen_cast(&ct);
 			}
 		}
 		else
