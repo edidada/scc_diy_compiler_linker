@@ -15,6 +15,7 @@ static char *xstrdup(const char *s){ return xstrndup(s,strlen(s)); }
 
 typedef struct Macro {
     char *name; int is_func, variadic, nparams;
+    char *variadic_name;
     char *params[32];
     char *body;
     struct Macro *next;
@@ -40,6 +41,7 @@ static Macro *macro_clone(Macro *src){
     if(!src) return NULL;
     m=malloc(sizeof(Macro)); *m=*src;
     m->name=xstrdup(src->name);
+    m->variadic_name=src->variadic_name?xstrdup(src->variadic_name):NULL;
     m->body=xstrdup(src->body);
     for(i=0;i<m->nparams && i<32;i++) m->params[i]=xstrdup(src->params[i]);
     m->next=NULL;
@@ -299,7 +301,8 @@ static void expand_macro_body(TokVec *out, Macro *m, TokVec *raw, TokVec *expand
         if(!strcmp(bt->text,"#") && j+1<body.n){
             Tok *nx=&body.a[j+1];
             int pi=-1;
-            if(m->variadic && !strcmp(nx->text,"__VA_ARGS__")){ pi=m->nparams; }
+            if(m->variadic && (!strcmp(nx->text,"__VA_ARGS__") ||
+               (m->variadic_name && !strcmp(nx->text,m->variadic_name)))){ pi=m->nparams; }
             else pi=find_param(m,nx->text);
             if(pi>=0){
                 TokVec *src=NULL;
@@ -310,7 +313,8 @@ static void expand_macro_body(TokVec *out, Macro *m, TokVec *raw, TokVec *expand
                 }
             }
         }
-        if(!strcmp(bt->text,"__VA_ARGS__") && m->variadic){
+        if(m->variadic && (!strcmp(bt->text,"__VA_ARGS__") ||
+           (m->variadic_name && !strcmp(bt->text,m->variadic_name)))){
             TokVec *src=va_exp;
             int ispaste=(j>0 && !strcmp(body.a[j-1].text,"##")) || (j+1<body.n && !strcmp(body.a[j+1].text,"##"));
             if(ispaste) src=va_raw;
@@ -541,7 +545,9 @@ static void define_macro(const char *rest,int line,const char *file){
             if(!strcmp(par,"...")){ m->variadic=1; free(par); }
             else if(strlen(par)>3 && !strcmp(par+strlen(par)-3,"...")){
                 par[strlen(par)-3]=0; m->variadic=1;
-                if(m->nparams<32) m->params[m->nparams++]=par; else free(par);
+                char *vn=trim_dup(par,strlen(par));
+                if(*vn) m->variadic_name=vn; else free(vn);
+                free(par);
             } else if(*par) { if(m->nparams<32) m->params[m->nparams++]=par; else free(par); }
             else free(par);
             if(*p==',') p++;
@@ -775,6 +781,7 @@ FILE *preprocess_open(const char *fname){
     define_macro("__LP64__ 1", 1, "<builtin>");
     define_macro("__x86_64__ 1", 1, "<builtin>");
     define_macro("__linux__ 1", 1, "<builtin>");
+    define_macro("__attribute__(x)", 1, "<builtin>");
     raw=read_all(fname);
     if(!raw){ printf("cannot open SC source file"); return NULL; }
     char *clean=clean_source(raw); free(raw);

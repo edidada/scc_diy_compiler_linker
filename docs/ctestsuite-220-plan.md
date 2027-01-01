@@ -15,8 +15,9 @@
 - M7/M8 阶段性完成后：`198/220` 通过；`FAIL_COMPILE=22`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
 - 复合字面量支持后：`200/220` 通过（00149、00150 通过）；`FAIL_COMPILE=20`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
 - 预处理器 token 级宏展开重写后：`202/220` 通过（00201、00202 通过）；`FAIL_COMPILE=18`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
-- 剩余 18 个编译失败分类：浮点 `float/double`（9：00113/00119/00123/00140/00174/00175/00178/00195/00204）；GNU 扩展 `__attribute__`/语句表达式/`_Generic`（4：00210/00213/00214/00219）；VLA（1：00207）；抽象函数声明（1：00209）；空结构体初始化与复合字面量初始化器（1：00216）；枚举位域（1：00218）；整数提升/移位表达式临时槽耗尽（1：00200）。
-- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 30/34 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
+- 预处理器 M6 补充（GNU `__attribute__` 兼容展开与命名可变参数宏）后：`203/220` 通过（00210 通过）；`FAIL_COMPILE=17`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
+- 剩余 17 个编译失败分类：浮点 `float/double`（9：00113/00119/00123/00140/00174/00175/00178/00195/00204）；GNU 扩展 语句表达式/`_Generic`（3：00213/00214/00219）；VLA（1：00207）；抽象函数声明（1：00209）；空结构体初始化与复合字面量初始化器（1：00216）；枚举位域（1：00218）；整数提升/移位表达式临时槽耗尽（1：00200）。
+- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 31/35 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
 
 ## 里程碑
 
@@ -26,6 +27,7 @@
 - [x] `#if/#ifdef/#ifndef/#elif/#else/#endif`、`defined`、常量表达式与 `#error/#line/#pragma`。
 - [x] 预定义宏 `__LINE__`/`__FILE__` 等。
 - [x] 预处理 token 级重扫：函数宏展开结果可与后续 `(` 跨边界再次展开（`CAT(A,B)(x)` 类），`##` 空参数/占位符 pasting 不再与后续 token 粘连；`#include` 头文件名不再被 token 空格拆开。
+- [x] 命名可变参数宏（`#define M(first, rest...)`）将 `rest` 正确绑定为全部可变实参，不再误占固定形参槽；内置剥离 GNU `__attribute__((...))` 以兼容属性语法（00210）。
 - 验收：当前预处理阶段失败为 0（不再有 `FAIL_PREPROCESSOR`）；总通过数 `93/220`，剩余失败为 M7-M10 的语法/类型/运行时缺口。
 
 ### M7 声明符与类型系统
