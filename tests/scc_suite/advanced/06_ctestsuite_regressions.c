@@ -24,5 +24,12 @@ int main()
         return 4;
     if (u.a != 1 || u.b != 2 || u.c != 3 || u.d != 3 || u.p.x != 4 || u.p.y != 5)
         return 5;
+    {
+        int sum = 0;
+        for (int i = 0; i < 4; i = i + 1)
+            sum = sum + i;
+        if (sum != 6)
+            return 6;
+    }
     return 0;
 }

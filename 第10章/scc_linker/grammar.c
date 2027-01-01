@@ -2049,14 +2049,24 @@ void if_statement(int *bsym, int *csym)
 void for_statement(int *bsym, int *csym)
 {
 	int a, b, c, d, e;
+	Symbol *s = (Symbol *)stack_get_top(&local_sym_stack);
 	get_token();
 	skip(TK_OPENPA);
-	if (token != TK_SEMICOLON) 
+	if (token != TK_SEMICOLON)
 	{
-		expression();
-		operand_pop();
+		if (is_type_specifier(token))
+		{
+			external_declaration(SC_LOCAL);
+		}
+		else
+		{
+			expression();
+			operand_pop();
+			skip(TK_SEMICOLON);
+		}
 	}
-	skip(TK_SEMICOLON);
+	else
+		skip(TK_SEMICOLON);
 	d = ind;
 	c = ind;
 	a = 0;
@@ -2082,6 +2092,7 @@ void for_statement(int *bsym, int *csym)
 	gen_jmpbackword(c);
 	backpatch(a,ind);
 	backpatch(b, c);
+	sym_pop(&local_sym_stack, s);
 }
 
 

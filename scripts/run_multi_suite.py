@@ -88,10 +88,16 @@ def classify_compile_error(msg):
         return "预处理器/词法: #"
     if "缺少结构体名" in msg or "结构体已定义" in msg:
         return "结构体/联合: 缺少结构体名或重复定义"
-    if "缺少<类型区分符>" in msg:
-        return "声明: 缺少类型区分符(typedef/unsigned/Long 等)"
+    if "找不到头文件" in msg:
+        return "头文件: 找不到头文件"
+    if "'float'未声明" in msg or "'double'未声明" in msg or "缺少<类型区分符>" in msg:
+        return "声明: 缺少类型区分符(浮点/typedef/unsigned/long 等)"
+    if "无效类型标识符" in msg:
+        return "声明: 无效类型标识符"
+    if "缺少']'" in msg:
+        return "声明: 数组维度/缺少']'"
     if "缺少标识符或常量" in msg:
-        return "表达式/语句: 缺少标识符或常量"
+        return "表达式/语句: 缺少标识符或常量(复合字面量/GNU 扩展等)"
     if "缺少标识符" in msg:
         return "声明: 缺少标识符"
     if "缺少';'" in msg:
@@ -100,14 +106,27 @@ def classify_compile_error(msg):
         return "词法: 不认识的字符"
     if "缺少')'" in msg or "缺少','" in msg:
         return "表达式: 缺少分隔符"
+    if "临时槽耗尽" in msg:
+        return "代码生成: 临时槽耗尽"
+    if "缺少左值" in msg:
+        return "表达式: 缺少左值"
     return "其他编译错误"
 
 
 def normalize_reason(msg):
+    reason = ""
+    for m in re.finditer(r"(?:编译错误|链接错误|预处理错误)[:：]\s*([^\n!]+)", msg):
+        r = m.group(1).strip()
+        if r:
+            reason = r
+    if reason:
+        return reason[:90]
+    for m in re.finditer(r"(?:undefined reference to [^\n]+|multiple definition of [^\n]+)", msg):
+        return m.group(0).strip()[:90]
     line = ""
     for l in msg.splitlines():
         l = l.strip()
-        if l:
+        if l and l != "!" and not l.startswith("第"):
             line = l
     if not line:
         return "未知"
