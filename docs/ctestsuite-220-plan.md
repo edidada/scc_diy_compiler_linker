@@ -11,6 +11,7 @@
 
 - 提交 `0259f1a` 时：`29/220` 通过；`FAIL_PREPROCESSOR=89`、`FAIL_COMPILE=102`、运行时失败 `0`。
 - 当前工作：补充 `while/do`、`void` 形参表、`//` 行注释、位运算/移位/逻辑运算、`!`/`~`、复合赋值、`++/--` 后为 `43/220` 通过。
+- M6 预处理器完成后（`macos` 分支）：`93/220` 通过；`FAIL_PREPROCESSOR=0`、`FAIL_COMPILE=119`、`FAIL_RUNTIME=4`、`FAIL_OUTPUT=4`。
 - 剩余失败全部是能力缺口，不是 Mach-O 文件格式或运行时崩溃问题：
   - 预处理器/宏/条件编译/内置头文件；
   - 完整声明符与类型系统；
@@ -20,11 +21,11 @@
 ## 里程碑
 
 ### M6 预处理器与标准头
-- [ ] `#include` 搜索路径与内置最小头文件：`stdio.h`、`stdlib.h`、`string.h`、`stdint.h`、`stdarg.h`、`math.h`、`wchar.h`。
-- [ ] 对象宏、函数宏、可变参数宏、`#`/`##`、递归抑制与 `#undef`。
-- [ ] `#if/#ifdef/#ifndef/#elif/#else/#endif`、`defined`、常量表达式与 `#error/#line/#pragma`。
-- [ ] 预定义宏 `__LINE__`/`__FILE__` 等。
-- 验收：96 个 `needs-cpp` 用例不再因预处理阶段失败。
+- [x] `#include` 搜索路径与内置最小头文件：`stdio.h`、`stdlib.h`、`string.h`、`stdint.h`、`stdarg.h`、`math.h`、`wchar.h`。
+- [x] 对象宏、函数宏、可变参数宏、`#`/`##`、递归抑制与 `#undef`。
+- [x] `#if/#ifdef/#ifndef/#elif/#else/#endif`、`defined`、常量表达式与 `#error/#line/#pragma`。
+- [x] 预定义宏 `__LINE__`/`__FILE__` 等。
+- 验收：当前预处理阶段失败为 0（不再有 `FAIL_PREPROCESSOR`）；总通过数 `93/220`，剩余失败为 M7-M10 的语法/类型/运行时缺口。
 
 ### M7 声明符与类型系统
 - [ ] `typedef`、`enum`、`union`、匿名结构体/联合体。

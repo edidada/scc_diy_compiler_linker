@@ -61,6 +61,7 @@ add_executable(scc
     "${SCC_SOURCE_DIR}/grammar.c"
     "${SCC_SOURCE_DIR}/lex.c"
     "${SCC_SOURCE_DIR}/operand.c"
+    "${SCC_SOURCE_DIR}/preproc.c"
     "${SCC_SOURCE_DIR}/outcoff.c"
     "${SCC_SOURCE_DIR}/scc.c"
     "${SCC_SOURCE_DIR}/stack.c"

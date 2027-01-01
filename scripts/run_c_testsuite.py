@@ -8,6 +8,7 @@ endings normalized. Results are grouped into PASS, FAIL_PREPROCESSOR,
 FAIL_COMPILE and FAIL_RUNTIME/FAIL_OUTPUT.
 """
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -45,16 +46,29 @@ def main():
         exe = d / name
         rec = {"name": name}
         try:
-            p = subprocess.run([scc, "-o", str(exe), str(cfile)], stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, timeout=10, cwd=d)
-            rec["compile_out"] = p.stdout.decode("utf-8", "replace")[-300:]
-            rec["compile_rc"] = p.returncode
+            if os.uname().sysname == "Linux":
+                obj = d / (name + ".o")
+                p = subprocess.run([scc, "-o", str(obj), "-c", str(cfile)], stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, timeout=10, cwd=d)
+                rec["compile_out"] = p.stdout.decode("utf-8", "replace")[-300:]
+                rec["compile_rc"] = p.returncode
+                if p.returncode == 0 and obj.exists():
+                    link = subprocess.run(["cc", "-no-pie", "-o", str(exe), str(obj)], stdout=subprocess.PIPE,
+                                          stderr=subprocess.STDOUT, timeout=10, cwd=d)
+                    rec["compile_out"] += link.stdout.decode("utf-8", "replace")[-300:]
+                    if link.returncode != 0:
+                        rec["compile_rc"] = link.returncode
+            else:
+                p = subprocess.run([scc, "-o", str(exe), str(cfile)], stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, timeout=10, cwd=d)
+                rec["compile_out"] = p.stdout.decode("utf-8", "replace")[-300:]
+                rec["compile_rc"] = p.returncode
         except subprocess.TimeoutExpired:
             rec["compile_rc"] = 124
             rec["compile_out"] = "compile timeout"
         if rec["compile_rc"] != 0 or not exe.exists():
             out = rec.get("compile_out", "")
-            rec["status"] = "FAIL_PREPROCESSOR" if ("#include" in out or "\\x23" in out) else "FAIL_COMPILE"
+            rec["status"] = "FAIL_PREPROCESSOR" if ("#include" in out or "\\x23" in out or "预处理" in out or "#error" in out or "头文件" in out) else "FAIL_COMPILE"
             rec["detail"] = " ".join(out.splitlines()[-2:])[:220]
         else:
             try:

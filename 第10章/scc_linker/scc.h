@@ -151,6 +151,7 @@ void parse_comment();
 void get_token();
 char *get_tkstr(int v);
 void init_lex();
+FILE *preprocess_open(const char *fname);
 void test_lex();
 void color_token(int lex_state);
 /*****************************lex.h end*************************************/

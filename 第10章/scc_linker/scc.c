@@ -172,7 +172,7 @@ char *get_file_ext(char *fname)
  **********************************************************/
 void compile(char *fname)
 {
-    fin = fopen(fname,"rb");
+    fin = preprocess_open(fname);
 	if(!fin)
 		printf("cannot open SC source file");
 	getch();
