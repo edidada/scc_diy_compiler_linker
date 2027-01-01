@@ -858,12 +858,24 @@ static int initializer_is_flat_aggregate(Type *type)
 	if (token >= TK_IDENT)
 	{
 		Symbol *s = sym_search(token);
+		const char *iname = get_tkstr(token);
 		int sbt;
 		if (!s)
+		{
+			if (iname && (!strcmp(iname, "__builtin_va_arg") ||
+			              !strcmp(iname, "__builtin_va_start")))
+				return 0;
 			return 1;
+		}
 		sbt = s->type.t & T_BTYPE;
 		if (sbt == T_STRUCT || sbt == T_UNION)
 			return 0;
+		if (sbt == T_FUNC && s->type.ref)
+		{
+			int rbt = s->type.ref->type.t & T_BTYPE;
+			if (rbt == T_STRUCT || rbt == T_UNION)
+				return 0;
+		}
 		if (sbt == T_PTR)
 		{
 			int nxt = decl_peek_next_token();
@@ -1177,7 +1189,7 @@ int type_specifier(Type *type)
 	if (base == T_FLOAT)
 		type->t = T_FLOAT;
 	else if (base == T_DOUBLE)
-		type->t = T_DOUBLE;
+		type->t = is_long ? T_LDOUBLE : T_DOUBLE;
 	else if (is_long)
 		type->t = T_LONG | (is_long >= 2 ? T_QLONGLONG : 0);
 	else
@@ -1434,6 +1446,7 @@ typedef struct DeclNode
 	int n;
 	int func_call;
 	int qual;
+	int variadic;
 	Symbol *params;
 	struct DeclNode *child;
 } DeclNode;
@@ -1692,7 +1705,7 @@ static void apply_decl_node(DeclNode *node, Type *base, Type *out)
 		b = *base;
 		an = sym_push(SC_ANOM, &b, node->func_call, 0);
 		an->next = node->params;
-		b.t = T_FUNC;
+		b.t = T_FUNC | (node->variadic ? T_QVARIADIC : 0);
 		b.ref = an;
 		apply_decl_node(node->child, &b, out);
 		break;
@@ -1702,9 +1715,10 @@ static void apply_decl_node(DeclNode *node, Type *base, Type *out)
 	}
 }
 
-static void parse_param_list(Symbol **out_params, int *fc)
+static void parse_param_list(Symbol **out_params, int *fc, int *out_variadic)
 {
 	Symbol *first = NULL, **plast = &first, *s;
+	int is_variadic = 0;
 	Type pt, result;
 	DeclNode *dn;
 	int n;
@@ -1733,6 +1747,7 @@ static void parse_param_list(Symbol **out_params, int *fc)
 		if (token == TK_ELLIPSIS)
 		{
 			*fc = KW_CDECL;
+			is_variadic = 1;
 			get_token();
 			break;
 		}
@@ -1745,6 +1760,8 @@ static void parse_param_list(Symbol **out_params, int *fc)
 		syntax_state = SNTX_NUL;
 	syntax_indent();
 	*out_params = first;
+	if (out_variadic)
+		*out_variadic = is_variadic;
 }
 
 static int decl_token_starts_type(int t)
@@ -1900,11 +1917,12 @@ static DeclNode *parse_decl_node(int allow_abstract, int *force_align)
 		{
 			DeclNode *fn;
 			Symbol *params = NULL;
-			int pfc = fc;
-			parse_param_list(&params, &pfc);
+			int pfc = fc, pvariadic = 0;
+			parse_param_list(&params, &pfc, &pvariadic);
 			fn = decl_node_new(3, node);
 			fn->params = params;
 			fn->func_call = pfc;
+			fn->variadic = pvariadic;
 			node = fn;
 			fc = KW_CDECL;
 		}
@@ -2059,6 +2077,7 @@ void direct_declarator_postfix(Type *type,int func_call)
 void parameter_type_list(Type *type,int func_call)
 {
 	int n;
+    int is_variadic = 0;
     Symbol **plast, *s, *first;
     Type pt;
 
@@ -2084,6 +2103,7 @@ void parameter_type_list(Type *type,int func_call)
 		if (token == TK_ELLIPSIS) 
 		{
 			func_call = KW_CDECL;
+			is_variadic = 1;
 			get_token();
 			break;
 		}
@@ -2099,7 +2119,7 @@ void parameter_type_list(Type *type,int func_call)
 	// 此处将函数返回类型存储，然后指向参数，最后将type设为函数类型，引用的相关信息放在ref中
 	s = sym_push(SC_ANOM, type, func_call, 0);
 	s->next = first;
-	type->t = T_FUNC;
+	type->t = T_FUNC | (is_variadic ? T_QVARIADIC : 0);
 	type->ref = s;
 }
 
@@ -3181,7 +3201,8 @@ void postfix_expression()
 		{		
 			if (token == TK_POINTSTO) 
                 indirection();
-            cancel_lvalue();
+            if (optop->r & SC_LVAL)
+                cancel_lvalue();
             get_token();
             if ((optop->type.t & T_BTYPE) != T_STRUCT &&
                 (optop->type.t & T_BTYPE) != T_UNION)
@@ -3419,12 +3440,43 @@ void primary_expression()
         {
             Type num_type = int_type;
             int lit_u = tkint_unsigned ? T_QUNSIGNED : 0;
-            if (tkint_long == 1)
-                num_type.t = T_LONG | lit_u;
-            else if (tkint_long >= 2)
-                num_type.t = T_LONG | T_QLONGLONG | lit_u;
-            else
-                num_type.t = T_INT | lit_u;
+            unsigned long long uv = (unsigned long long)tkvalue64;
+            if (tkint_long >= 2) {
+                if (tkint_unsigned)
+                    num_type.t = T_LONG | T_QLONGLONG | T_QUNSIGNED;
+                else
+                    num_type.t = T_LONG | T_QLONGLONG;
+            } else if (tkint_long == 1) {
+                if (tkint_unsigned)
+                    num_type.t = T_LONG | T_QUNSIGNED;
+                else if (uv <= 0x7fffffffffffffffULL)
+                    num_type.t = T_LONG;
+                else
+                    num_type.t = T_LONG | T_QUNSIGNED;
+            } else if (tkint_unsigned) {
+                if (uv <= 0xffffffffULL)
+                    num_type.t = T_INT | T_QUNSIGNED;
+                else if (uv <= 0x7fffffffffffffffULL)
+                    num_type.t = T_LONG | T_QUNSIGNED;
+                else
+                    num_type.t = T_LONG | T_QLONGLONG | T_QUNSIGNED;
+            } else if (tkint_hex) {
+                if (uv <= 0x7fffffffULL)
+                    num_type.t = T_INT;
+                else if (uv <= 0xffffffffULL)
+                    num_type.t = T_INT | T_QUNSIGNED;
+                else if (uv <= 0x7fffffffffffffffULL)
+                    num_type.t = T_LONG;
+                else
+                    num_type.t = T_LONG | T_QLONGLONG | T_QUNSIGNED;
+            } else {
+                if (uv <= 0x7fffffffULL)
+                    num_type.t = T_INT;
+                else if (uv <= 0x7fffffffffffffffULL)
+                    num_type.t = T_LONG;
+                else
+                    num_type.t = T_LONG | T_QLONGLONG | T_QUNSIGNED;
+            }
             operand_push(&num_type, SC_GLOBAL, tkvalue64);
         }
 		get_token();
@@ -3432,7 +3484,7 @@ void primary_expression()
     case TK_CFLOAT:
         {
             Type num_type = int_type;
-            num_type.t = (tkfloat_kind == 1) ? T_FLOAT : T_DOUBLE;
+            num_type.t = (tkfloat_kind == 1) ? T_FLOAT : (tkfloat_kind == 2 ? T_LDOUBLE : T_DOUBLE);
             operand_push(&num_type, SC_GLOBAL, tkvalue64);
         }
         get_token();
@@ -3510,6 +3562,27 @@ void primary_expression()
 		 get_token();
 		 if(t < TK_IDENT)
 			expect("标识符或常量");
+		 if (t >= TK_IDENT) {
+			 const char *bname = ((TkWord *)tktable.data[t])->spelling;
+			 if (bname && !strcmp(bname, "__builtin_va_start")) {
+				 skip(TK_OPENPA);
+				 skip(TK_CLOSEPA);
+				 gen_builtin_va_start();
+				 break;
+			 }
+			 if (bname && !strcmp(bname, "__builtin_va_arg")) {
+				 Type vaty;
+				 skip(TK_OPENPA);
+				 assignment_expression();
+				 skip(TK_COMMA);
+				 type_specifier(&vaty);
+				 if (token != TK_CLOSEPA)
+					 abstract_declarator(&vaty);
+				 skip(TK_CLOSEPA);
+				 gen_builtin_va_arg(&vaty);
+				 break;
+			 }
+		 }
 		 s = sym_search(t);
 		 if (!s) 
 		 { 
@@ -3574,12 +3647,23 @@ void argument_expression_list()
 	if (sa)
 		error("实参个数少于函数形参个数"); //讲一下形参，实参
 	skip(TK_CLOSEPA);
-	gen_invoke(nb_args);
-
 #if defined(SCC_TARGET_MACHO) || defined(SCC_TARGET_ELF)
-	operand_push(&ret.type, SC_TEMP, 0);
-	macho_capture_return(optop);
+	{
+		int rbt = ret.type.t & T_BTYPE;
+		if (rbt == T_STRUCT || rbt == T_UNION) {
+			int sret_addr;
+			allocate_storage(&ret.type, SC_LOCAL, 0, 0, &sret_addr);
+			scc_call_sret_addr = sret_addr;
+			gen_invoke(nb_args);
+			operand_push(&ret.type, SC_LOCAL | SC_LVAL, sret_addr);
+		} else {
+			gen_invoke(nb_args);
+			operand_push(&ret.type, SC_TEMP, 0);
+			macho_capture_return(optop);
+		}
+	}
 #else
+	gen_invoke(nb_args);
 	operand_push(&ret.type, ret.r, ret.value);
 #endif
 }

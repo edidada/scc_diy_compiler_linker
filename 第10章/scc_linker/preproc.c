@@ -633,7 +633,10 @@ static const char *builtin_header(const char *name){
         "#define NULL 0\n#define offsetof(t,m) __builtin_offsetof(t,m)\n"
         "typedef unsigned long size_t;\ntypedef long ptrdiff_t;\ntypedef int wchar_t;\n";
     if(!strcmp(name,"stdarg.h")) return
-        "typedef char *va_list;\n#define va_start(ap,last) ((ap)=0)\n#define va_arg(ap,t) (*(t*)0)\n#define va_end(ap) ((void)0)\n#define va_copy(d,s) ((d)=(s))\n";
+        "typedef char *va_list;\n"
+        "#define va_start(ap,last) ((ap)=__builtin_va_start())\n"
+        "#define va_arg(ap,t) __builtin_va_arg(ap,t)\n"
+        "#define va_end(ap) ((void)0)\n#define va_copy(d,s) ((d)=(s))\n";
     if(!strcmp(name,"limits.h")) return
         "#define CHAR_BIT 8\n#define SCHAR_MIN (-128)\n#define SCHAR_MAX 127\n#define UCHAR_MAX 255\n"
         "#define CHAR_MIN (-128)\n#define CHAR_MAX 127\n#define SHRT_MIN (-32767-1)\n#define SHRT_MAX 32767\n#define USHRT_MAX 65535\n"

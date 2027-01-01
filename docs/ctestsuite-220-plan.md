@@ -30,7 +30,9 @@
 - 剩余 4 个失败分类：实际浮点运算与 SSE ABI/`%f` 输出（00174 缺 `sin`、00175/00195 输出不匹配、00204 缺少左值）。
 - 标量浮点与 SSE ABI 轮（浮点/二进制字面量、SSE2 算术/比较/转换、System V xmm 参数与返回值、8 位形参 REX 存储修复、链接追加 `-lm`、TinyCC `31_args` 参数）后：c-testsuite `216→219/220`（00174、00175、00195 通过）；`FAIL_COMPILE=1`（仅剩 00204 缺少左值），`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。TinyCC tests2 `71→80/150`，`tests/scc_suite` 31→32，多套件合计 `419/502→432/503`。
 - 剩余 1 个失败分类：00204 对结构体返回函数调用结果直接做成员访问（`fr_hfa11().a`）仍报缺少左值。
-- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 41/45 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
+- 结构体 ABI 与可变参数轮（结构体按值参数/隐藏 sret 返回、结构体变参缓冲与 `__builtin_va_start`/`__builtin_va_arg`、long double 结构体字段与 x87 80 位全局初始化、64 位十六/八/十进制整型字面量按值选择类型、成员访问 `->` 后恢复左值取消）后：c-testsuite `219→220/220` 全部通过（00204 通过）；`FAIL_COMPILE=0`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
+- 当前剩余失败分类：无（c-testsuite `tests/single-exec` 220/220）。
+- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 43/47 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
 
 ## 里程碑
 
@@ -75,7 +77,7 @@
 ### M10 浮点与可变参数
 - [x] `float`/`double` 内存布局与 SSE2 运算、比较、转换（支持浮点字面量、SSE2 标量算术/比较、整数与浮点互转、全局/局部初始化）。
 - [x] System V AMD64 浮点参数/返回值寄存器（xmm0-xmm7）与 `al` 向量寄存器个数。
-- [ ] `%f/%g/%e` 等 `printf` 可变参数浮点传递（标量浮点可变参数默认提升与 `al` 设置已完成；`00204` 的 HFA/结构体返回成员访问仍待补）。
+- [x] `%f/%g/%e` 等 `printf` 可变参数浮点传递、内部 `va_list` 可变参数缓冲及结构体按值参数/返回（标量浮点默认提升、`al` 设置、HFA/结构体返回成员访问、`__builtin_va_start`/`__builtin_va_arg` 已完成，00204 通过；long double 按值形参传递尚未单独覆盖）。
 - [x] `math.h` 相关 libc 符号绑定（测试链接目标文件后追加 `-lm`）。
 - 验收：浮点相关用例通过。
 

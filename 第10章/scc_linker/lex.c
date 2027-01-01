@@ -10,6 +10,7 @@ int tkvalue;
 long long tkvalue64;					// 单词值(单词为整型常量)
 int tkint_long;					// 整型常量后缀: 0=int, 1=long, 2=long long
 int tkint_unsigned;				// 整型常量带 u/U 后缀
+int tkint_hex;					// 整型常量为十六进制/八进制/二进制
 int tkfloat_kind;				// 浮点常量后缀: 0=double, 1=float, 2=long double
 static int num_is_float;
 char ch;						// 当前取到的源码字符
@@ -419,6 +420,7 @@ static void parse_num_common(int leading_dot)
 		q++;
 	}
 	tkvalue = (int)val;
+	tkint_hex = (base != 10);
 	{
 		int lcnt = 0;
 		char *r;
@@ -430,10 +432,7 @@ static void parse_num_common(int leading_dot)
 		tkint_long = lcnt >= 2 ? 2 : (lcnt == 1 ? 1 : 0);
 		tkint_unsigned = (strchr(q, 'u') || strchr(q, 'U')) ? 1 : 0;
 	}
-	if (strchr(q, 'l') || strchr(q, 'L'))
-		tkvalue64 = (long long)val;
-	else
-		tkvalue64 = (long long)(int)val;
+	tkvalue64 = (long long)val;
 }
 
 void parse_num()
@@ -834,6 +833,7 @@ typedef struct SavedToken
 	int wide;
 	int num_long;
 	int num_unsigned;
+	int num_hex;
 	int float_kind;
 } SavedToken;
 
@@ -876,6 +876,7 @@ static void cap_record_current(void)
 	st->wide = tkstr_wide;
 	st->num_long = tkint_long;
 	st->num_unsigned = tkint_unsigned;
+	st->num_hex = tkint_hex;
 	st->float_kind = tkfloat_kind;
 	if (token == TK_CSTR || token == TK_CCHAR)
 	{
@@ -897,6 +898,7 @@ static void cap_restore_token(SavedToken *st)
 	tkstr_wide = st->wide;
 	tkint_long = st->num_long;
 	tkint_unsigned = st->num_unsigned;
+	tkint_hex = st->num_hex;
 	tkfloat_kind = st->float_kind;
 	if (st->data)
 	{
@@ -970,6 +972,7 @@ static SavedToken snap_make_current(void)
 	st.wide = tkstr_wide;
 	st.num_long = tkint_long;
 	st.num_unsigned = tkint_unsigned;
+	st.num_hex = tkint_hex;
 	st.float_kind = tkfloat_kind;
 	if (token == TK_CSTR || token == TK_CCHAR)
 	{

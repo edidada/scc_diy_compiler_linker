@@ -314,6 +314,7 @@ enum e_TypeCode
 	T_LONG   =  8,			// 64 位整数
 	T_FLOAT  =  9,			// 单精度浮点(最小声明/存储支持)
 	T_DOUBLE = 10,			// 双精度浮点(最小声明/存储支持)
+	T_LDOUBLE = 11,			// x86_64 80 位扩展精度浮点(16 字节存储)
 	
 	T_BTYPE  =  0x000f,		// 基本类型掩码          
 	T_ARRAY  =  0x0010,		// 数组
@@ -324,6 +325,7 @@ enum e_TypeCode
 	T_QUNSIGNED = 0x0800,
 	T_QSIGNED   = 0x1000,
 	T_QLONGLONG = 0x2000,
+	T_QVARIADIC = 0x4000,
 	T_QMASK     = 0x3f00,
 };
 
@@ -402,6 +404,7 @@ extern int tkvalue;
 extern long long tkvalue64;
 extern int tkint_long;
 extern int tkint_unsigned;
+extern int tkint_hex;
 extern int tkfloat_kind;				// 浮点常量后缀: 0=double, 1=float, 2=long double
 extern int line_num;
 extern int output_type;
@@ -581,6 +584,8 @@ extern Operand opstack[OPSTACK_SIZE],*optop;
 extern int rsym, ind, loc;
 extern int func_begin_ind;
 extern int func_ret_sub;
+extern int scc_call_sret_addr;
+extern int scc_va_base_off;
 
 void gen_byte(char c);
 void gen_opcode1(char opcode);
@@ -602,6 +607,8 @@ void gen_op(int op);
 int load_1(int rc, Operand *opd);
 void macho_capture_return(Operand *opd);
 void store0_1();
+void gen_builtin_va_start(void);
+void gen_builtin_va_arg(Type *ty);
 int gen_jcc(int t);
 void gen_prolog(Type *func_type);
 void gen_epilog();

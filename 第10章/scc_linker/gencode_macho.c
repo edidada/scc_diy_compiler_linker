@@ -32,6 +32,11 @@ Operand *optop;
 
 static unsigned char slot_used[MAX_TEMP_SLOTS + 1];
 static Type cur_func_ret_type;
+int scc_call_sret_addr = 0;
+int scc_va_base_off = 0;
+static int cur_sret_off = 0;
+static int cur_va_base_off = 0;
+static int cur_func_variadic = 0;
 
 #define X_TMP 14
 #define X_SCRATCH 15
@@ -430,6 +435,14 @@ static void emit_add_rsp(int val)
     emit_u32((unsigned int)val);
 }
 
+static void emit_add_imm(int reg, int imm)
+{
+    emit_rex(1, 0, 0, reg);
+    emit_byte(0x81);
+    emit_byte(0xC0 | (reg & 7)); /* add r/m64, imm32 (/0) */
+    emit_u32((unsigned int)imm);
+}
+
 static void emit_xor_eax_eax(void)
 {
     emit_byte(0x31);
@@ -486,14 +499,118 @@ static int type_bytes(Type *t)
         return 8;
     if (bt == T_INT || bt == T_FLOAT)
         return 4;
+    if (bt == T_LDOUBLE)
+        return 16;
     if (bt == T_SHORT)
         return 2;
     return 1;
 }
 
+static void emit_load_slot(int slot, int reg);
+static void emit_get_addr_to_reg(Operand *opd, int reg);
+static void emit_get_value_to_reg(Operand *opd, int reg);
+
 static int type_is_unsigned(Type *t)
 {
     return (t->t & T_QUNSIGNED) != 0;
+}
+
+static int is_aggregate_bt(int bt)
+{
+    return bt == T_STRUCT || bt == T_UNION;
+}
+
+static int is_aggregate_type(const Type *t)
+{
+    return is_aggregate_bt(t->t & T_BTYPE);
+}
+
+static int va_slot_size(Type *t)
+{
+    int align, size = type_size(t, &align);
+    if (size < 16)
+        size = 16;
+    return (size + 15) & ~15;
+}
+
+static int stack_arg_bytes(Type *t)
+{
+    return ((t->t & T_BTYPE) == T_LDOUBLE) ? 16 : 8;
+}
+
+static void double_bits_to_x87(unsigned long long bits, unsigned char out[16])
+{
+    unsigned long long frac = bits & ((1ULL << 52) - 1);
+    unsigned long long sig = 0;
+    int exp = (int)((bits >> 52) & 0x7ff);
+    int sign = (int)((bits >> 63) & 1);
+    unsigned int e15 = 0;
+    int i;
+    memset(out, 0, 16);
+    if (exp == 0x7ff) {
+        e15 = 0x7fff;
+        sig = (1ULL << 63) | (frac << 11);
+    } else if (exp == 0) {
+        if (frac == 0) {
+            e15 = sign ? 0x8000 : 0;
+            sig = 0;
+        } else {
+            int p = 0;
+            unsigned long long tmp = frac;
+            while ((tmp >>= 1) != 0)
+                p++;
+            sig = frac << (63 - p);
+            e15 = (unsigned int)(15309 + p);
+            if (sign)
+                e15 |= 0x8000;
+        }
+    } else {
+        e15 = (unsigned int)(exp + 15360);
+        sig = (1ULL << 63) | (frac << 11);
+        if (sign)
+            e15 |= 0x8000;
+    }
+    for (i = 0; i < 8; i++)
+        out[i] = (unsigned char)((sig >> (i * 8)) & 0xff);
+    out[8] = (unsigned char)(e15 & 0xff);
+    out[9] = (unsigned char)((e15 >> 8) & 0xff);
+}
+
+static void emit_copy_bytes(int src_reg, int dst_reg, int count)
+{
+    int loop_start, jz_disp;
+    if (count <= 0)
+        return;
+    emit_mov_imm64(R_DX, (unsigned long long)(long long)count);
+    loop_start = ind;
+    emit_load_mem8(R_AX, src_reg, 0);
+    emit_store_mem8(dst_reg, 0, R_AX);
+    emit_inc(src_reg);
+    emit_inc(dst_reg);
+    emit_dec(R_DX);
+    emit_byte(0x0F);
+    emit_byte(0x85); /* jnz loop_start */
+    jz_disp = ind;
+    emit_u32((unsigned int)(loop_start - (jz_disp + 4)));
+    (void)jz_disp;
+}
+
+static void emit_struct_addr_to_reg(Operand *opd, int reg)
+{
+    int v = opd->r & SC_VALMASK;
+    if (opd->r & SC_LVAL) {
+        emit_get_addr_to_reg(opd, reg);
+        return;
+    }
+    if (v == SC_TEMP && opd->slot > 0) {
+        emit_load_slot(opd->slot, reg);
+        return;
+    }
+    if (v == SC_LOCAL) {
+        emit_lea(reg, R_BP, opd->value);
+        return;
+    }
+    emit_get_value_to_reg(opd, reg);
 }
 
 static void emit_load_from_addr(int addr_reg, int dest_reg, Type *t)
@@ -1010,6 +1127,15 @@ void gen_cast(Type *ct)
 int load_1(int rc, Operand *opd)
 {
     Type old_type = opd->type;
+    if (rc == REG_IRET && is_aggregate_type(&cur_func_ret_type)) {
+        int align, size = type_size(&cur_func_ret_type, &align);
+        emit_struct_addr_to_reg(opd, R_8);
+        emit_load_mem(R_9, R_BP, cur_sret_off, 8);
+        emit_copy_bytes(R_8, R_9, size);
+        emit_load_mem(R_AX, R_BP, cur_sret_off, 8);
+        opd->r = SC_TEMP;
+        return R_AX;
+    }
     if (opd->slot == 0)
         opd->slot = alloc_temp_slot();
     emit_get_value_to_reg(opd, R_AX);
@@ -1084,7 +1210,13 @@ void store0_1(void)
     int lbt = lhs->type.t & T_BTYPE;
     int rbt = rhs->type.t & T_BTYPE;
 
-    if (is_float_bt(lbt) || is_float_bt(rbt)) {
+    if ((is_aggregate_bt(lbt) && is_aggregate_bt(rbt)) ||
+        (lbt == T_LDOUBLE && rbt == T_LDOUBLE)) {
+        int align, size = type_size(&lhs->type, &align);
+        emit_struct_addr_to_reg(rhs, R_8);
+        emit_get_addr_to_reg(lhs, R_9);
+        emit_copy_bytes(R_8, R_9, size);
+    } else if (is_float_bt(lbt) || is_float_bt(rbt)) {
         Type old_rhs = rhs->type;
         emit_get_value_to_reg(rhs, R_AX);
         emit_convert_rax_bits(&old_rhs, &lhs->type);
@@ -1123,81 +1255,30 @@ void gen_invoke(int nb_args)
     Operand *args_base = func + 1;
     Symbol *s = NULL;
     Symbol *sa;
-    int i, gp_used = 0, sse_used = 0, stack_args = 0, pad;
+    int i, gp_used, sse_used = 0, stack_bytes = 0, pad;
     int is_direct_text = 0;
     int is_external = 0;
     CoffSym *cs = NULL;
-    int gp_idx[256], sse_idx[256], stack_idx[256];
+    int gp_idx[256], sse_idx[256], stack_idx[256], in_va[256];
     Type pass_t[256];
     Type *ft = &func->type;
+    int reserved_gp = 0, sret_reg = -1;
+    int ret_sret = 0;
+    int is_variadic_func = 0, use_va_buffer = 0, va_reg = -1, named_count = 0;
+    int va_total = 0, va_off = 0;
 
     if (nb_args > 256)
         error("实参数量过多");
-    if ((ft->t & T_BTYPE) == T_FUNC)
+    if ((ft->t & T_BTYPE) == T_FUNC) {
         s = ft->ref;
-    else if ((ft->t & T_BTYPE) == T_PTR) {
+        is_variadic_func = ((ft->t & T_QVARIADIC) != 0);
+    } else if ((ft->t & T_BTYPE) == T_PTR) {
         Type *pt = pointed_type(ft);
-        if ((pt->t & T_BTYPE) == T_FUNC)
+        if ((pt->t & T_BTYPE) == T_FUNC) {
             s = pt->ref;
-    }
-    sa = s ? s->next : NULL;
-    for (i = 0; i < nb_args; i++) {
-        Type at = args_base[i].type;
-        int bt = at.t & T_BTYPE;
-        gp_idx[i] = -1;
-        sse_idx[i] = -1;
-        stack_idx[i] = -1;
-        if (sa) {
-            pass_t[i] = sa->type;
-            sa = sa->next;
-        } else {
-            pass_t[i] = at;
-            if (bt == T_FLOAT)
-                pass_t[i].t = (at.t & ~T_BTYPE) | T_DOUBLE;
-        }
-        {
-            int pbt = pass_t[i].t & T_BTYPE;
-            if (is_float_bt(pbt)) {
-                if (sse_used < 8)
-                    sse_idx[i] = sse_used++;
-                else
-                    stack_idx[i] = stack_args++;
-            } else {
-                if (gp_used < 6)
-                    gp_idx[i] = gp_used++;
-                else
-                    stack_idx[i] = stack_args++;
-            }
+            is_variadic_func = ((pt->t & T_QVARIADIC) != 0);
         }
     }
-
-    pad = stack_args & 1;
-    if (pad)
-        emit_sub_rsp(8);
-
-    for (i = nb_args - 1; i >= 0; i--) {
-        if (stack_idx[i] >= 0) {
-            emit_get_value_to_reg(&args_base[i], R_AX);
-            emit_convert_rax_bits(&args_base[i].type, &pass_t[i]);
-            emit_push(R_AX);
-        }
-    }
-
-    for (i = 0; i < nb_args; i++) {
-        int pbt = pass_t[i].t & T_BTYPE;
-        if (gp_idx[i] >= 0) {
-            emit_get_value_to_reg(&args_base[i], R_AX);
-            emit_convert_rax_bits(&args_base[i].type, &pass_t[i]);
-            emit_mov_rr(arg_regs[gp_idx[i]], R_AX);
-        } else if (sse_idx[i] >= 0) {
-            emit_get_value_to_reg(&args_base[i], R_AX);
-            emit_convert_rax_bits(&args_base[i].type, &pass_t[i]);
-            emit_rax_bits_to_xmm(sse_idx[i], pbt == T_FLOAT);
-        }
-    }
-
-    /* SysV: al = number of vector registers used */
-    emit_mov_imm64(R_AX, (unsigned long long)sse_used);
 
     if (func->r & SC_SYM) {
         cs = find_csym_for_symbol(func->sym);
@@ -1207,6 +1288,144 @@ void gen_invoke(int nb_args)
             is_external = 1;
         }
     }
+
+    if (s && is_aggregate_type(&s->type)) {
+        ret_sret = 1;
+        sret_reg = reserved_gp++;
+    }
+    use_va_buffer = is_variadic_func && is_direct_text;
+    if (use_va_buffer) {
+        Symbol *q;
+        va_reg = reserved_gp++;
+        for (q = s ? s->next : NULL; q != NULL; q = q->next)
+            named_count++;
+    }
+    gp_used = reserved_gp;
+    sa = s ? s->next : NULL;
+    for (i = 0; i < nb_args; i++) {
+        Type at = args_base[i].type;
+        int bt = at.t & T_BTYPE;
+        int pbt;
+        gp_idx[i] = -1;
+        sse_idx[i] = -1;
+        stack_idx[i] = -1;
+        in_va[i] = 0;
+        if (sa) {
+            pass_t[i] = sa->type;
+            sa = sa->next;
+        } else {
+            pass_t[i] = at;
+            if (bt == T_FLOAT)
+                pass_t[i].t = (at.t & ~T_BTYPE) | T_DOUBLE;
+        }
+        pbt = pass_t[i].t & T_BTYPE;
+        if (use_va_buffer && i >= named_count) {
+            in_va[i] = 1;
+            if (pbt == T_CHAR || pbt == T_SHORT)
+                pass_t[i].t = (pass_t[i].t & ~T_BTYPE) | T_INT;
+            va_total += va_slot_size(&pass_t[i]);
+            continue;
+        }
+        if (pbt == T_LDOUBLE) {
+            stack_idx[i] = stack_bytes;
+            stack_bytes += 16;
+        } else if (is_float_bt(pbt)) {
+            if (sse_used < 8)
+                sse_idx[i] = sse_used++;
+            else {
+                stack_idx[i] = stack_bytes;
+                stack_bytes += 8;
+            }
+        } else {
+            if (gp_used < 6)
+                gp_idx[i] = gp_used++;
+            else {
+                stack_idx[i] = stack_bytes;
+                stack_bytes += 8;
+            }
+        }
+    }
+
+    if (use_va_buffer && va_total > 0) {
+        emit_sub_rsp(va_total);
+        va_off = 0;
+        for (i = 0; i < nb_args; i++) {
+            Type at = args_base[i].type;
+            int abt = at.t & T_BTYPE;
+            if (!in_va[i])
+                continue;
+            if (is_aggregate_bt(abt) || abt == T_LDOUBLE) {
+                int align, asize;
+                if (abt == T_LDOUBLE)
+                    asize = 16;
+                else
+                    asize = type_size(&at, &align);
+                emit_struct_addr_to_reg(&args_base[i], R_8);
+                emit_lea(R_9, R_SP, va_off);
+                emit_copy_bytes(R_8, R_9, asize);
+            } else {
+                emit_get_value_to_reg(&args_base[i], R_AX);
+                emit_convert_rax_bits(&at, &pass_t[i]);
+                emit_store_mem(R_SP, va_off, 8, R_AX);
+            }
+            va_off += va_slot_size(&pass_t[i]);
+        }
+    }
+
+    pad = stack_bytes & 15;
+    if (pad)
+        emit_sub_rsp(pad);
+
+    for (i = nb_args - 1; i >= 0; i--) {
+        if (stack_idx[i] >= 0) {
+            int abt = args_base[i].type.t & T_BTYPE;
+            if (is_aggregate_bt(abt)) {
+                emit_struct_addr_to_reg(&args_base[i], R_AX);
+                emit_push(R_AX);
+            } else if (abt == T_LDOUBLE) {
+                emit_struct_addr_to_reg(&args_base[i], R_9);
+                emit_load_mem(R_AX, R_9, 8, 8);
+                emit_push(R_AX);
+                emit_load_mem(R_AX, R_9, 0, 8);
+                emit_push(R_AX);
+            } else {
+                emit_get_value_to_reg(&args_base[i], R_AX);
+                emit_convert_rax_bits(&args_base[i].type, &pass_t[i]);
+                emit_push(R_AX);
+            }
+        }
+    }
+
+    for (i = 0; i < nb_args; i++) {
+        int pbt = pass_t[i].t & T_BTYPE;
+        int abt = args_base[i].type.t & T_BTYPE;
+        if (in_va[i])
+            continue;
+        if (gp_idx[i] >= 0) {
+            if (is_aggregate_bt(pbt) || is_aggregate_bt(abt) || abt == T_LDOUBLE)
+                emit_struct_addr_to_reg(&args_base[i], R_AX);
+            else {
+                emit_get_value_to_reg(&args_base[i], R_AX);
+                emit_convert_rax_bits(&args_base[i].type, &pass_t[i]);
+            }
+            emit_mov_rr(arg_regs[gp_idx[i]], R_AX);
+        } else if (sse_idx[i] >= 0) {
+            emit_get_value_to_reg(&args_base[i], R_AX);
+            emit_convert_rax_bits(&args_base[i].type, &pass_t[i]);
+            emit_rax_bits_to_xmm(sse_idx[i], pbt == T_FLOAT);
+        }
+    }
+
+    if (ret_sret) {
+        emit_lea(R_AX, R_BP, scc_call_sret_addr);
+        emit_mov_rr(arg_regs[sret_reg], R_AX);
+    }
+    if (use_va_buffer) {
+        emit_lea(arg_regs[va_reg], R_SP, pad + stack_bytes);
+    }
+
+    /* SysV: al = number of vector registers used */
+    emit_mov_imm64(R_AX, (unsigned long long)sse_used);
 
     if (is_direct_text) {
         int field;
@@ -1239,13 +1458,13 @@ void gen_invoke(int nb_args)
         int rbt = rt->t & T_BTYPE;
         if (is_float_bt(rbt)) {
             emit_xmm_to_rax_bits(0, rbt == T_FLOAT);
-        } else if (rbt != T_STRUCT && rbt != T_UNION && rbt != T_VOID && rbt != T_FUNC) {
+        } else if (!is_aggregate_bt(rbt) && rbt != T_VOID && rbt != T_FUNC && rbt != T_LDOUBLE) {
             emit_extend_reg(R_AX, type_bytes(rt), type_is_unsigned(rt));
         }
     }
 
-    if (stack_args + pad)
-        emit_add_rsp(8 * (stack_args + pad));
+    if (va_total + pad + stack_bytes)
+        emit_add_rsp(va_total + pad + stack_bytes);
 
     for (i = 0; i < nb_args; i++)
         operand_pop();
@@ -1259,13 +1478,16 @@ void gen_prolog(Type *func_type)
     int param_count = 0;
     int p_offset[64];
     int p_width[64];
+    int p_size[64];
     int p_bt[64];
     int p_kind[64];
     int p_reg[64];
-    int p_stack[64];
-    int gp_used = 0, sse_used = 0, stack_used = 0;
+    int p_stack_off[64];
+    int p_is_struct[64];
+    int gp_used, sse_used = 0, stack_bytes = 0;
     int i;
-    int align, size;
+    int align, size, alloc_size;
+    int reserved_gp = 0, sret_gp = -1, va_gp = -1;
 
     memset(slot_used, 0, sizeof(slot_used));
     loc = -8 * MAX_TEMP_SLOTS;
@@ -1276,33 +1498,64 @@ void gen_prolog(Type *func_type)
 
     sym = func_type->ref;
     cur_func_ret_type = sym->type;
+    cur_func_variadic = ((func_type->t & T_QVARIADIC) != 0);
+    cur_sret_off = 0;
+    cur_va_base_off = 0;
+    scc_va_base_off = 0;
+
+    if (is_aggregate_type(&cur_func_ret_type)) {
+        loc = -calc_align(-(loc - 8), 8);
+        cur_sret_off = loc;
+        sret_gp = reserved_gp++;
+    }
+    if (cur_func_variadic) {
+        loc = -calc_align(-(loc - 8), 8);
+        cur_va_base_off = loc;
+        scc_va_base_off = loc;
+        va_gp = reserved_gp++;
+    }
+
     for (ps = sym->next; ps != NULL && param_count < 64; ps = ps->next) {
         size = type_size(&ps->type, &align);
-        if (((ps->type.t & T_BTYPE) == T_STRUCT || (ps->type.t & T_BTYPE) == T_UNION))
-            size = 8;
         if (align < 1)
             align = 1;
-        loc = -calc_align(-(loc - size), align);
+        p_is_struct[param_count] = is_aggregate_type(&ps->type);
+        p_size[param_count] = size;
+        alloc_size = size;
+        if (p_is_struct[param_count] && alloc_size < 8)
+            alloc_size = 8;
+        if ((ps->type.t & T_BTYPE) == T_LDOUBLE && alloc_size < 16)
+            alloc_size = 16;
+        loc = -calc_align(-(loc - alloc_size), align);
         p_offset[param_count] = loc;
-        p_width[param_count] = ((ps->type.t & T_BTYPE) == T_STRUCT || (ps->type.t & T_BTYPE) == T_UNION) ? 8 : type_bytes(&ps->type);
-        p_width[param_count] = size > 0 ? p_width[param_count] : 1;
+        p_width[param_count] = p_is_struct[param_count] ? 8 : type_bytes(&ps->type);
+        if (p_width[param_count] <= 0)
+            p_width[param_count] = 1;
+        if (((ps->type.t & T_BTYPE) == T_LDOUBLE))
+            p_width[param_count] = 16;
         p_bt[param_count] = ps->type.t & T_BTYPE;
         if ((ps->v & ~SC_PARAMS) != 0)
             sym_push(ps->v & ~SC_PARAMS, &ps->type, SC_LOCAL | SC_LVAL, loc);
         param_count++;
     }
 
+    gp_used = reserved_gp;
     for (i = 0; i < param_count; i++) {
         p_kind[i] = 0;
         p_reg[i] = 0;
-        p_stack[i] = 0;
-        if (is_float_bt(p_bt[i])) {
+        p_stack_off[i] = 0;
+        if (p_bt[i] == T_LDOUBLE) {
+            p_kind[i] = 2;
+            p_stack_off[i] = stack_bytes;
+            stack_bytes += 16;
+        } else if (is_float_bt(p_bt[i])) {
             if (sse_used < 8) {
                 p_kind[i] = 1;
                 p_reg[i] = sse_used++;
             } else {
                 p_kind[i] = 2;
-                p_stack[i] = stack_used++;
+                p_stack_off[i] = stack_bytes;
+                stack_bytes += 8;
             }
         } else {
             if (gp_used < 6) {
@@ -1310,10 +1563,16 @@ void gen_prolog(Type *func_type)
                 p_reg[i] = gp_used++;
             } else {
                 p_kind[i] = 2;
-                p_stack[i] = stack_used++;
+                p_stack_off[i] = stack_bytes;
+                stack_bytes += 8;
             }
         }
     }
+
+    if (sret_gp >= 0)
+        emit_store_mem(R_BP, cur_sret_off, 8, arg_regs[sret_gp]);
+    if (va_gp >= 0)
+        emit_store_mem(R_BP, cur_va_base_off, 8, arg_regs[va_gp]);
 
     for (i = 0; i < param_count; i++) {
         int width = p_width[i];
@@ -1325,9 +1584,23 @@ void gen_prolog(Type *func_type)
             emit_xmm_to_rax_bits(p_reg[i], p_bt[i] == T_FLOAT);
             emit_store_mem(R_BP, p_offset[i], width, R_AX);
         } else {
-            emit_load_mem(R_AX, R_BP, 16 + 8 * p_stack[i], 8);
-            emit_store_mem(R_BP, p_offset[i], width, R_AX);
+            if (p_bt[i] == T_LDOUBLE) {
+                emit_lea(R_8, R_BP, 16 + p_stack_off[i]);
+                emit_lea(R_9, R_BP, p_offset[i]);
+                emit_copy_bytes(R_8, R_9, 16);
+            } else {
+                emit_load_mem(R_AX, R_BP, 16 + p_stack_off[i], 8);
+                emit_store_mem(R_BP, p_offset[i], width, R_AX);
+            }
         }
+    }
+
+    for (i = 0; i < param_count; i++) {
+        if (!p_is_struct[i])
+            continue;
+        emit_load_mem(R_8, R_BP, p_offset[i], 8);
+        emit_lea(R_9, R_BP, p_offset[i]);
+        emit_copy_bytes(R_8, R_9, p_size[i]);
     }
 }
 
@@ -1416,6 +1689,29 @@ void init_variable(Type *type, Section *sec, int c, int v)
                 d = (double)iv;
                 memcpy(ptr, &d, sizeof(d));
             }
+        } else if (bt == T_LDOUBLE) {
+            int sbt = optop->type.t & T_BTYPE;
+            unsigned long long dbits = 0;
+            unsigned char x87[16];
+            if (sbt == T_DOUBLE || sbt == T_LDOUBLE) {
+                dbits = (unsigned long long)optop->value;
+            } else if (sbt == T_FLOAT) {
+                unsigned int fb = (unsigned int)optop->value;
+                float f;
+                double d;
+                memcpy(&f, &fb, sizeof(f));
+                d = (double)f;
+                memcpy(&dbits, &d, sizeof(d));
+            } else {
+                long long iv = optop->value;
+                double d;
+                if (type_is_unsigned(&optop->type) && type_bytes(&optop->type) == 4)
+                    iv = (unsigned int)iv;
+                d = (double)iv;
+                memcpy(&dbits, &d, sizeof(d));
+            }
+            double_bits_to_x87(dbits, x87);
+            memcpy(ptr, x87, 16);
         } else if (bt == T_LONG) {
             *(long long *)ptr = (long long)optop->value;
         } else {
@@ -1518,4 +1814,49 @@ Section *allocate_storage(Type *type, int r, int has_init, int v, int *addr)
         }
     }
     return sec;
+}
+
+void gen_builtin_va_start(void)
+{
+    operand_push(&char_pointer_type, SC_LOCAL | SC_LVAL, scc_va_base_off);
+}
+
+void gen_builtin_va_arg(Type *ty)
+{
+    Operand ap = *optop;
+    int abt = ty->t & T_BTYPE;
+    int isagg = is_aggregate_bt(abt) || abt == T_LDOUBLE;
+    int align, size = 0, addr = 0;
+    int slot = va_slot_size(ty);
+
+    if (ap.r & SC_LVAL) {
+        emit_get_addr_to_reg(&ap, R_11);
+        emit_load_mem(R_10, R_11, 0, 8);
+    } else {
+        emit_get_value_to_reg(&ap, R_10);
+    }
+
+    if (isagg) {
+        size = type_size(ty, &align);
+        allocate_storage(ty, SC_LOCAL, 0, 0, &addr);
+        emit_mov_rr(R_8, R_10);
+        emit_lea(R_9, R_BP, addr);
+        emit_copy_bytes(R_8, R_9, size);
+    } else {
+        emit_load_mem_typed(R_8, R_10, 0, type_bytes(ty), type_is_unsigned(ty));
+    }
+
+    emit_add_imm(R_10, slot);
+    if (ap.r & SC_LVAL)
+        emit_store_mem(R_11, 0, 8, R_10);
+
+    operand_pop();
+    if (isagg) {
+        operand_push(ty, SC_LOCAL | SC_LVAL, addr);
+    } else {
+        int newslot = alloc_temp_slot();
+        emit_store_slot(newslot, R_8);
+        operand_push(ty, SC_TEMP, 0);
+        optop->slot = newslot;
+    }
 }

@@ -10,21 +10,32 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，标量浮点与 SSE ABI 补充轮后）：
+当前基线（macos 分支，结构体 ABI、可变参数与 64 位字面量轮后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 32 | 32 | 0 | 0 | 0 | 0 |
-| `c-testsuite/tests/single-exec` | 220 | 219 | 1 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 80 | 38 | 10 | 22 | 3 |
+| `tests/scc_suite` | 33 | 33 | 0 | 0 | 0 | 0 |
+| `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
+| `tinycc/tests/tests2` | 150 | 85 | 37 | 10 | 18 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| **合计** | **503** | **432** | **39** | **10** | **22** | **3** |
+| **合计** | **504** | **439** | **37** | **10** | **18** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
-- c-testsuite：仅剩 `00204` 编译失败（`fr_hfa11().a` 对结构体返回值直接取成员，语法层报缺少左值）；浮点/`%f` 与 `sin` 链接相关失败已清零。
-- tinycc/tests2：输出不匹配（22）、缺少类型区分符（11：`inline`/`_Alignas`/`_Atomic`/`typeof`/`__thread` 等 C11/GNU 声明）、链接失败（10，主要是缺 `main` 的负向/驱动类用例及未实现符号）、缺少标识符或常量（4）、类型尺寸未知（4）、VLA 未声明（2）、其他（6）。
+- c-testsuite：220/220 全部通过，无剩余失败。
+- tinycc/tests2：输出不匹配（18）、缺少类型区分符（11：`inline`/`_Alignas`/`_Atomic`/`typeof`/`__thread` 等 C11/GNU 声明）、链接失败（10，其中 7 项为缺 `main` 的负向/驱动类用例）、缺少标识符或常量（4）、类型尺寸未知（4）、其他（18，含未声明标识符/`__FUNCTION__`/switch 语法等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
+
+本轮修复（结构体按值 ABI、可变参数与 64 位整型字面量）：
+
+- 语法层在函数类型中保留可变参数标志 `T_QVARIADIC`（现代声明符 `parse_param_list` 经声明节点传递），修复 `va_list`/结构体可变参数调用被当作普通定参 ABI 传递的问题；新增 `__builtin_va_start`/`__builtin_va_arg` 内建解析与 `long double` 类型字面量支持。
+- ELF/Mach-O 后端实现结构体/联合体按值参数与隐藏 sret 返回指针 ABI：调用方为结构体返回值分配临时对象并预置 sret 指针，被调方保存隐藏指针并把返回值复制回调用方缓冲区；结构体形参按实际大小分配局部槽并在序言中从传入地址复制。修复 `fr_hfa11().a` 等结构体返回值直接成员访问。
+- 实现内部可变参数 ABI：对被调函数位于当前文本节的 variadic 调用，预留隐藏 `va_list` 缓冲指针寄存器，按 16 字节槽位把可变实参复制/提升到调用栈缓冲区；`__builtin_va_arg` 按请求类型复制结构体或读取标量并推进 `ap`。`stdarg.h` 的 `va_start`/`va_arg`/`va_end`/`va_copy` 改为基于内建机制的真实宏。
+- 补齐 `long double`：类型尺寸 16 字节/16 对齐，全局初始化把 IEEE double/float/整数转换为 x87 80 位 16 字节格式，结构体成员和可变参数按 16 字节槽传递，`printf("%.1Lf")` 路径通过。
+- 修复整型常量词法：`tkvalue64` 始终保留完整 64 位值，记录十六/八/二进制基址与 `u`/`l` 后缀，语法层按 C 规则在 `int`/`unsigned int`/`long`/`long long`/`unsigned long long` 间选择类型（修复 `0xabcd0000`、`0xffffffffffffabcd` 等截断/符号扩展错误）。
+- 修复 `->` 成员访问在 `indirection()` 后未取消左值导致先解引用结构体首字段再加上成员偏移的回归；恢复 `dot`/`arrow` 统一在需要时取消左值。
+- 新增回归 `tests/scc_suite/advanced/19_varargs_struct_ldouble.c`，覆盖结构体按值传参/返回、结构体变参 `va_arg`、long double 全局结构体成员与 `%Lf` 输出、64 位十六进制字面量类型；PE 后端以宏跳过运行值检查并保持编译/链接通过。
+- 影响：c-testsuite 219→220（00204 通过，220/220 全通过），tests/scc_suite 32→33，TinyCC tests2 80→85，wacc 保持 101/101，多套件合计 432/503→439/504；PE `run_scc_suite.sh` 42/46→43/47（4 项既有 PE 限制不变）。
 
 本轮修复（标量浮点、SSE 调用 ABI 与测试脚本补充）：
 

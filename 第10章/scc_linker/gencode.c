@@ -1053,3 +1053,9 @@ void gen_incdec_lvalue(int delta, int is_post)
     (void)is_post;
     error("当前 PE 后端暂不支持自增自减");
 }
+
+
+int scc_call_sret_addr = 0;
+int scc_va_base_off = 0;
+void gen_builtin_va_start(void) { operand_push(&char_pointer_type, SC_GLOBAL, 0); }
+void gen_builtin_va_arg(Type *ty) { (void)ty; operand_pop(); operand_push(&int_type, SC_GLOBAL, 0); }
