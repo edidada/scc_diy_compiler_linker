@@ -22,8 +22,10 @@
 - M7/M8 数组声明符补充（常量维度中的 `&&`/`||`/`?:` 常量折叠与最小 VLA 声明解析）后：`209/220` 通过（00207 通过）；`FAIL_COMPILE=11`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
 - 多测试集覆盖轮（最小 `float`/`double` 类型声明与 4/8 字节存储，不含 SSE2 浮点运算）后：`214/220` 通过（00113、00119、00123、00140、00178 通过）；`FAIL_COMPILE=4`（脚本统计含链接）、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=2`（00175、00195）。
 - 剩余 6 个失败分类：实际浮点运算与 SSE ABI/`%f` 输出（4：00174 缺 `sin`、00175/00195 输出不匹配、00204 缺少左值）；`_Generic`（1：00219）；空结构体初始化与复合字面量初始化器（1：00216）。
+- M7/M8 类型系统补充（C11 `_Generic` 泛型选择、控制表达式左值转换、const/volatile/restrict/unsigned/signed 类型限定标志、指针层级限定符、`long`/`long long` 字面量后缀与算术结果提升）后：`215/220` 通过（00219 通过）；`FAIL_COMPILE=3`（脚本统计含链接）、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=2`（00175、00195）。
+- 剩余 5 个失败分类：实际浮点运算与 SSE ABI/`%f` 输出（4：00174 缺 `sin`、00175/00195 输出不匹配、00204 缺少左值）；空结构体初始化与复合字面量初始化器（1：00216）。
 - M6 标准头补充（完整化内置 stdint/stddef/limits/float/setjmp/pthread/errno/signal/semaphore/sys 头）后：c-testsuite 仍为 `214/220` 通过；TinyCC tests2 由 `65/150` 提升至 `69/150`（新增 106_versym、114_bound_signal、115_bound_setjmp、116_bound_setjmp2 通过）；多套件合计 `406/497`→`411/498`（新增回归用例）。
-- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 37/41 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
+- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 38/42 通过（新增 14_generic_selection 回归），4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
 
 ## 里程碑
 
@@ -46,6 +48,7 @@
 - [x] ELF 后端临时槽随操作数弹栈释放，修复函数内大量表达式耗尽 256 个临时槽的问题（00200）。
 - [x] 全局/局部初始化器：标量、数组、聚合、嵌套、字符串拼接、数组长度推导。
 - [x] 复合字面量 `(type){...}`：支持全局静态初始化与函数内局部自动存储，00149/00150 通过。
+- [x] C11 `_Generic` 泛型选择：按控制表达式左值转换/数组与函数退化后的类型匹配关联类型或 `default`，保留指针层级 const 与有符号/无符号字符类型区分，支持 typedef 函数指针与 `long`/`long long` 字面量及算术提升（00219 通过）。
 - [x] `sizeof(expr)`、`sizeof(type)`、`sizeof` 数组退化规则。
 - [x] 数组声明符维度支持 `&&`/`||`/`?:` 常量表达式折叠，并支持最小 VLA 声明解析（00207）。
 - 验收：当前 `FAIL_COMPILE` 中声明/类型类用例全部消除。

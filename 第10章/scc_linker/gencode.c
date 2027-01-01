@@ -609,12 +609,15 @@ void gen_op(int op)
     }
 	else
 	{
+		int ll = (optop[-1].type.t | optop[0].type.t) & T_QLONGLONG;
 		gen_opi(op);
 		if (op >= TK_EQ && op <= TK_GEQ)
 		{
 			// 关系运算结果为T_INT类型
 			optop->type.t = T_INT;
 		}
+		else if ((bt1 == T_LONG || bt2 == T_LONG) && op != TK_SHL && op != TK_SHR)
+			optop->type.t = T_LONG | ll;
 	}
 }
 
@@ -811,7 +814,7 @@ void gen_prolog(Type *func_type)
     
 	func_begin_ind = ind;  //记录了函数体开始，以便函数体结束时填充函数头，因为那时才能确定开辟的栈大小
     ind += FUNC_PROLOG_SIZE;
-	if(sym->type.t == T_STRUCT)
+	if((sym->type.t & T_BTYPE) == T_STRUCT)
 		error("不支持返回结构体，可以返回结构体指针");
     //  参数定义
     while ((sym = sym->next) != NULL) 

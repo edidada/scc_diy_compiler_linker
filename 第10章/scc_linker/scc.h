@@ -130,6 +130,7 @@ enum e_TokenCode
 	KW_SWITCH,
 	KW_CASE,
 	KW_DEFAULT,
+	KW_GENERIC,		// _Generic关键字
 
 	/* 标识符 */
 	TK_IDENT
@@ -177,6 +178,10 @@ int tok_capture_code(int i);
 int tok_capture_value(int i);
 int tok_capture_strcount(int i);
 int tok_capture_wide(int i);
+void *tok_capture_save(int keep);
+int tok_snap_count(void *snap);
+void tok_snap_replay_tail(void *snap);
+void tok_snap_free(void *snap);
 void init_lex();
 FILE *preprocess_open(const char *fname);
 void test_lex();
@@ -309,6 +314,14 @@ enum e_TypeCode
 	
 	T_BTYPE  =  0x000f,		// 基本类型掩码          
 	T_ARRAY  =  0x0010,		// 数组
+	/* 类型限定符与类型区分标志（仅参与类型同一性判断，不影响T_BTYPE） */
+	T_QCONST    = 0x0100,
+	T_QVOLATILE = 0x0200,
+	T_QRESTRICT = 0x0400,
+	T_QUNSIGNED = 0x0800,
+	T_QSIGNED   = 0x1000,
+	T_QLONGLONG = 0x2000,
+	T_QMASK     = 0x3f00,
 };
 
 #define ALIGN_SET 0x100  // 强制对齐标志
@@ -384,6 +397,7 @@ extern char *filename;
 extern int token;
 extern int tkvalue;
 extern long long tkvalue64;
+extern int tkint_long;
 extern int line_num;
 extern int output_type;
 int elf_hash(char *name);

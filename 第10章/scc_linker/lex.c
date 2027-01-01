@@ -8,6 +8,7 @@ int tkstr_wide;
 DynString sourcestr;			// 单词源码字符串
 int tkvalue;
 long long tkvalue64;					// 单词值(单词为整型常量)
+int tkint_long;					// 整型常量后缀: 0=int, 1=long, 2=long long
 char ch;						// 当前取到的源码字符
 int token;						// 单词编码
 int line_num;					// 行号
@@ -171,6 +172,16 @@ void parse_num()
 		q++;
 	}
 	tkvalue = (int)val;
+	{
+		int lcnt = 0;
+		char *r;
+		for (r = q; *r; r++)
+		{
+			if (*r == 'l' || *r == 'L')
+				lcnt++;
+		}
+		tkint_long = lcnt >= 2 ? 2 : (lcnt == 1 ? 1 : 0);
+	}
 	if (strchr(q, 'l') || strchr(q, 'L'))
 		tkvalue64 = (long long)val;
 	else
@@ -398,6 +409,7 @@ void init_lex()
 	{KW_SWITCH,	NULL,		"switch",	NULL,	NULL},
 	{KW_CASE,	NULL,		"case",	NULL,	NULL},
 	{KW_DEFAULT,	NULL,		"default",	NULL,	NULL},
+	{KW_GENERIC,	NULL,		"_Generic",	NULL,	NULL},
 	{0,				NULL,	NULL,	NULL,		NULL}
 	};
 
@@ -566,6 +578,7 @@ typedef struct SavedToken
 	char *data;
 	int count;
 	int wide;
+	int num_long;
 } SavedToken;
 
 static SavedToken *cap_tokens;
@@ -605,6 +618,7 @@ static void cap_record_current(void)
 	st->data = NULL;
 	st->count = 0;
 	st->wide = tkstr_wide;
+	st->num_long = tkint_long;
 	if (token == TK_CSTR || token == TK_CCHAR)
 	{
 		st->count = tkstr.count;
@@ -623,6 +637,7 @@ static void cap_restore_token(SavedToken *st)
 	tkvalue = st->value;
 	tkvalue64 = st->value64;
 	tkstr_wide = st->wide;
+	tkint_long = st->num_long;
 	if (st->data)
 	{
 		dynstring_reset(&tkstr);
@@ -677,6 +692,101 @@ int tok_capture_code(int i) { return (i >= 0 && i < cap_n) ? cap_tokens[i].code 
 int tok_capture_value(int i) { return (i >= 0 && i < cap_n) ? cap_tokens[i].value : 0; }
 int tok_capture_strcount(int i) { return (i >= 0 && i < cap_n) ? cap_tokens[i].count : 0; }
 int tok_capture_wide(int i) { return (i >= 0 && i < cap_n) ? cap_tokens[i].wide : 0; }
+
+typedef struct TokSnap
+{
+	SavedToken *tokens;
+	int n;
+} TokSnap;
+
+static SavedToken snap_make_current(void)
+{
+	SavedToken st;
+	st.code = token;
+	st.value = tkvalue;
+	st.value64 = tkvalue64;
+	st.data = NULL;
+	st.count = 0;
+	st.wide = tkstr_wide;
+	st.num_long = tkint_long;
+	if (token == TK_CSTR || token == TK_CCHAR)
+	{
+		st.count = tkstr.count;
+		st.data = (char *)malloc(st.count + 1);
+		if (!st.data)
+			error("内存分配失败");
+		memcpy(st.data, tkstr.data, st.count);
+		st.data[st.count] = 0;
+	}
+	return st;
+}
+
+void *tok_capture_save(int keep)
+{
+	TokSnap *snap;
+	int i;
+	if (keep < 0)
+		keep = 0;
+	if (keep > cap_n)
+		keep = cap_n;
+	snap = (TokSnap *)malloc(sizeof(TokSnap));
+	if (!snap)
+		error("内存分配失败");
+	snap->n = keep;
+	snap->tokens = keep ? (SavedToken *)malloc(sizeof(SavedToken) * keep) : NULL;
+	if (keep && !snap->tokens)
+		error("内存分配失败");
+	for (i = 0; i < keep; i++)
+		snap->tokens[i] = cap_clone_token(&cap_tokens[i]);
+	return snap;
+}
+
+int tok_snap_count(void *p)
+{
+	TokSnap *snap = (TokSnap *)p;
+	return snap ? snap->n : 0;
+}
+
+void tok_snap_replay_tail(void *p)
+{
+	TokSnap *snap = (TokSnap *)p;
+	SavedToken *copy;
+	int i, n;
+	if (!snap || snap->n <= 0)
+		return;
+	if (play_sp >= 16)
+	{
+		for (i = 0; i < play_frames[0].n; i++)
+			free(play_frames[0].tokens[i].data);
+		free(play_frames[0].tokens);
+		memmove(&play_frames[0], &play_frames[1], sizeof(PlayFrame) * (play_sp - 1));
+		play_sp--;
+	}
+	n = snap->n + 1;
+	copy = (SavedToken *)malloc(sizeof(SavedToken) * n);
+	if (!copy)
+		error("内存分配失败");
+	for (i = 0; i < snap->n; i++)
+		copy[i] = cap_clone_token(&snap->tokens[i]);
+	copy[snap->n] = snap_make_current();
+	play_frames[play_sp].tokens = copy;
+	play_frames[play_sp].n = n;
+	play_frames[play_sp].pos = 1;
+	play_sp++;
+	cap_restore_token(&copy[0]);
+}
+
+void tok_snap_free(void *p)
+{
+	TokSnap *snap = (TokSnap *)p;
+	int i;
+	if (!snap)
+		return;
+	for (i = 0; i < snap->n; i++)
+		free(snap->tokens[i].data);
+	free(snap->tokens);
+	free(snap);
+}
 
 void get_token()
 {

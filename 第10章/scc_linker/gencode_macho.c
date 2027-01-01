@@ -701,9 +701,12 @@ void gen_op(int op)
             optop->type = type1;
         }
     } else {
+        int ll = (optop[-1].type.t | optop[0].type.t) & T_QLONGLONG;
         gen_opi(op);
         if (op >= TK_EQ && op <= TK_GEQ)
             optop->type.t = T_INT;
+        else if ((bt1 == T_LONG || bt2 == T_LONG) && op != TK_SHL && op != TK_SHR)
+            optop->type.t = T_LONG | ll;
     }
 }
 
@@ -1046,7 +1049,7 @@ Section *allocate_storage(Type *type, int r, int has_init, int v, int *addr)
     size = type_size(type, &align);
 
     if (size < 0) {
-        if (type->t & T_ARRAY && type->ref->type.t == T_CHAR) {
+        if (type->t & T_ARRAY && (type->ref->type.t & T_BTYPE) == T_CHAR) {
             type->ref->c = strlen((char *)tkstr.data) + 1;
             size = type_size(type, &align);
         } else {

@@ -10,21 +10,30 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，M6 标准头补充轮后）：
+当前基线（macos 分支，M7/M8 `_Generic` 类型系统补充轮后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 27 | 27 | 0 | 0 | 0 | 0 |
-| `c-testsuite/tests/single-exec` | 220 | 214 | 3 | 1 | 2 | 0 |
-| `tinycc/tests/tests2` | 150 | 69 | 39 | 11 | 31 | 3 |
+| `tests/scc_suite` | 28 | 28 | 0 | 0 | 0 | 0 |
+| `c-testsuite/tests/single-exec` | 220 | 215 | 2 | 1 | 2 | 0 |
+| `tinycc/tests/tests2` | 150 | 69 | 38 | 12 | 31 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| **合计** | **498** | **411** | **42** | **12** | **33** | **3** |
+| **合计** | **499** | **413** | **40** | **13** | **33** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
-- c-testsuite：`_Generic`（1：00219）、空结构体初始化/复合字面量初始化器（1：00216）；浮点用例已能通过声明/链接阶段，剩余为实际浮点运算/SSE ABI 与 `%f` 输出（00174 链接缺 `sin`、00175/00195 输出不匹配、00204 缺少左值）。
-- tinycc/tests2：输出不匹配（31，包含可编译但 ABI/输出或未实现浮点运算的用例）、缺少类型区分符（11：`inline`/`_Alignas`/`_Atomic`/`typeof` 等 C11/GNU 声明）、缺少标识符或常量（7，GNU 扩展/指定初始化器）、链接失败（11，含缺 `main` 的负向用例、`__atomic_*` 等未实现内建）、其他编译错误（类型尺寸未知 4、VLA 未声明 2）。
+- c-testsuite：空结构体初始化/复合字面量初始化器（1：00216）；浮点用例已能通过声明/链接阶段，剩余为实际浮点运算/SSE ABI 与 `%f` 输出（00174 链接缺 `sin`、00175/00195 输出不匹配、00204 缺少左值）。
+- tinycc/tests2：输出不匹配（31，包含可编译但 ABI/输出或未实现浮点运算的用例）、缺少类型区分符（11：`inline`/`_Alignas`/`_Atomic`/`typeof` 等 C11/GNU 声明）、缺少标识符或常量（5，GNU 扩展/指定初始化器）、链接失败（12，含缺 `main` 的负向用例、`__atomic_*` 等未实现内建）、其他编译错误（类型尺寸未知 4、VLA 未声明 2、其他 8）。
 - wacc：全部 101 个 valid 用例通过，无失败。
+
+本轮修复（M7/M8 类型系统：C11 `_Generic` 泛型选择）：
+
+- 词法新增 `_Generic` 关键字与整型字面量后缀状态（`L`/`LL` 分别标记 `long`/`long long`），并在 token 捕获回放中保存后缀状态。
+- 类型表示新增限定符/符号性标志位（`const`/`volatile`/`restrict`/`unsigned`/`signed`/`long long`），`type_specifier`、外部声明前导限定符和声明符各指针层级限定符均被保留；后端类型判断改为掩码 `T_BTYPE`，不受限定符标志影响。
+- 新增 `_Generic` 解析：对控制表达式做左值转换（去顶层限定符）与数组/函数退化后，递归比较关联类型（结构体按标签符号同一性、指针比较被指向类型限定符、函数指针比较返回值与参数列表）；通过词法快照只回放被选中关联表达式，避免未选中分支产生运行时代码；`default` 可位于匹配项之前。
+- 补充 `int + long` 等整数二元运算结果类型提升（`long long` 标志一并传播），使 `_Generic(i + 2L, long: ...)` 选择正确。
+- 新增回归 `tests/scc_suite/advanced/14_generic_selection.c`，覆盖限定符指针匹配、`const unsigned/signed char *` 区分、typedef 函数指针、结构体标签同一性、`long`/`long long` 字面量与提升、`default` 顺序及未选中分支不执行。
+- 影响：c-testsuite 214→215（00219 通过），tests/scc_suite 27→28，TinyCC tests2 保持 69/150，wacc 101/101，多套件合计 411/498→413/499；PE `run_scc_suite.sh` 37/41→38/42（4 项既有 PE 限制不变）。
 
 本轮修复（M6 预处理器与标准头补充）：
 

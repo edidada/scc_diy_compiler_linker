@@ -191,6 +191,7 @@ void external_declaration(int l)
 	Type btype, type;
 	int v, has_init, r, addr;
 	int is_typedef = 0, is_extern = 0, is_static = 0;
+	int decl_qual = 0;
 	Symbol *sym, *existing;
 	Section *sec = NULL;
 
@@ -200,6 +201,9 @@ void external_declaration(int l)
 		if (token == KW_TYPEDEF) is_typedef = 1;
 		else if (token == KW_EXTERN) is_extern = 1;
 		else if (token == KW_STATIC) is_static = 1;
+		else if (token == KW_CONST) decl_qual |= T_QCONST;
+		else if (token == KW_VOLATILE) decl_qual |= T_QVOLATILE;
+		else if (token == KW_RESTRICT) decl_qual |= T_QRESTRICT;
 		syntax_state = SNTX_SP;
 		get_token();
 	}
@@ -208,6 +212,7 @@ void external_declaration(int l)
 	{
 		expect("<类型区分符>");
 	}
+	btype.t |= decl_qual;
 	
 	if (token == TK_SEMICOLON)
 	{
@@ -765,12 +770,16 @@ static void enum_specifier(Type *out)
 int type_specifier(Type *type)
 {
 	int base = 0, saw = 0, is_long = 0;
+	int qual = 0, is_unsigned = 0, is_signed = 0;
 	Type type1;
 	type->ref = NULL;
 	for (;;)
 	{
 		if (token == KW_CONST || token == KW_VOLATILE || token == KW_RESTRICT)
 		{
+			if (token == KW_CONST) qual |= T_QCONST;
+			else if (token == KW_VOLATILE) qual |= T_QVOLATILE;
+			else qual |= T_QRESTRICT;
 			syntax_state = SNTX_SP;
 			get_token();
 			continue;
@@ -778,6 +787,8 @@ int type_specifier(Type *type)
 		if (token == KW_SIGNED || token == KW_UNSIGNED)
 		{
 			saw = 1;
+			if (token == KW_UNSIGNED) is_unsigned = 1;
+			else is_signed = 1;
 			syntax_state = SNTX_SP;
 			get_token();
 			continue;
@@ -842,6 +853,7 @@ int type_specifier(Type *type)
 		{
 			struct_specifier(&type1);
 			*type = type1;
+			type->t |= qual;
 			skip_type_qualifiers();
 			return 1;
 		}
@@ -849,6 +861,7 @@ int type_specifier(Type *type)
 		{
 			enum_specifier(&type1);
 			*type = type1;
+			type->t |= qual;
 			skip_type_qualifiers();
 			return 1;
 		}
@@ -856,6 +869,7 @@ int type_specifier(Type *type)
 		{
 			Symbol *s = sym_search(token);
 			*type = s->type;
+			type->t |= qual;
 			syntax_state = SNTX_SP;
 			get_token();
 			skip_type_qualifiers();
@@ -870,9 +884,14 @@ int type_specifier(Type *type)
 	else if (base == T_DOUBLE)
 		type->t = T_DOUBLE;
 	else if (is_long)
-		type->t = T_LONG;
+		type->t = T_LONG | (is_long >= 2 ? T_QLONGLONG : 0);
 	else
 		type->t = base ? base : T_INT;
+	if (is_unsigned)
+		type->t |= T_QUNSIGNED;
+	else if (is_signed && (type->t & T_BTYPE) == T_CHAR)
+		type->t |= T_QSIGNED;
+	type->t |= qual;
 	type->ref = NULL;
 	return 1;
 }
@@ -1112,6 +1131,7 @@ typedef struct DeclNode
 	int name;
 	int n;
 	int func_call;
+	int qual;
 	Symbol *params;
 	struct DeclNode *child;
 } DeclNode;
@@ -1356,6 +1376,7 @@ static void apply_decl_node(DeclNode *node, Type *base, Type *out)
 	case 1:
 		b = *base;
 		mk_pointer(&b);
+		b.t |= node->qual;
 		apply_decl_node(node->child, &b, out);
 		break;
 	case 2:
@@ -1451,6 +1472,7 @@ static DeclNode *parse_decl_node(int allow_abstract, int *force_align)
 {
 	DeclNode *node;
 	int stars = 0, fc = KW_CDECL, name = 0, n, i;
+	int star_qual[16];
 
 	if (force_align)
 		*force_align = 1;
@@ -1458,13 +1480,21 @@ static DeclNode *parse_decl_node(int allow_abstract, int *force_align)
 	{
 		if (token == TK_STAR)
 		{
+			int q = 0;
+			if (stars < 16)
+				star_qual[stars] = 0;
 			stars++;
 			get_token();
 			while (token == KW_CONST || token == KW_VOLATILE || token == KW_RESTRICT)
 			{
+				if (token == KW_CONST) q |= T_QCONST;
+				else if (token == KW_VOLATILE) q |= T_QVOLATILE;
+				else q |= T_QRESTRICT;
 				syntax_state = SNTX_SP;
 				get_token();
 			}
+			if (stars <= 16)
+				star_qual[stars - 1] = q;
 			continue;
 		}
 		if (token == KW_CDECL || token == KW_STDCALL)
@@ -1578,8 +1608,12 @@ static DeclNode *parse_decl_node(int allow_abstract, int *force_align)
 		}
 	}
 
-	for (i = 0; i < stars; i++)
-		node = decl_node_new(1, node);
+	for (i = stars - 1; i >= 0; i--)
+	{
+		DeclNode *pn = decl_node_new(1, node);
+		pn->qual = (i < 16) ? star_qual[i] : 0;
+		node = pn;
+	}
 	return node;
 }
 
@@ -2906,6 +2940,171 @@ void postfix_expression()
  *		|<TK_CCHAR>
  *		|<TK_OPENPA><expression><TK_CLOSEPA>
  **********************************************************/
+static int generic_type_equal(Type *a, Type *b);
+
+static int generic_func_equal(Type *fa, Type *fb)
+{
+	Symbol *pa, *pb;
+	Type ra, rb;
+	if (!fa->ref || !fb->ref)
+		return fa->ref == fb->ref;
+	ra = fa->ref->type;
+	rb = fb->ref->type;
+	if (!generic_type_equal(&ra, &rb))
+		return 0;
+	pa = fa->ref->next;
+	pb = fb->ref->next;
+	while (pa && pb)
+	{
+		if (!generic_type_equal(&pa->type, &pb->type))
+			return 0;
+		pa = pa->next;
+		pb = pb->next;
+	}
+	return pa == NULL && pb == NULL;
+}
+
+static int generic_type_equal(Type *a, Type *b)
+{
+	int ta = a->t & T_BTYPE;
+	int tb = b->t & T_BTYPE;
+	if (ta != tb)
+		return 0;
+	if ((a->t & T_ARRAY) != (b->t & T_ARRAY))
+		return 0;
+	if ((a->t & T_QMASK) != (b->t & T_QMASK))
+		return 0;
+	if (a->t & T_ARRAY)
+	{
+		if (!a->ref || !b->ref)
+			return a->ref == b->ref;
+		if (a->ref->c != b->ref->c)
+			return 0;
+		return generic_type_equal(&a->ref->type, &b->ref->type);
+	}
+	if (ta == T_PTR)
+	{
+		if (!a->ref || !b->ref)
+			return a->ref == b->ref;
+		return generic_type_equal(&a->ref->type, &b->ref->type);
+	}
+	if (ta == T_FUNC)
+		return generic_func_equal(a, b);
+	if (ta == T_STRUCT || ta == T_UNION)
+		return a->ref == b->ref;
+	return 1;
+}
+
+static void generic_control_type(Type *src, Type *out)
+{
+	int t = src->t;
+	t &= ~(T_QCONST | T_QVOLATILE | T_QRESTRICT);
+	if (t & T_ARRAY)
+	{
+		out->t = T_PTR;
+		out->ref = src->ref;
+		return;
+	}
+	if ((t & T_BTYPE) == T_FUNC)
+	{
+		Type ft = *src;
+		Symbol *tmp = sym_push(SC_ANOM, &ft, 0, 0);
+		out->t = T_PTR;
+		out->ref = tmp;
+		return;
+	}
+	out->t = t;
+	out->ref = src->ref;
+}
+
+/* 捕获一个_Generic关联表达式对应的词法单元(不含结尾分隔符) */
+static void *generic_capture_expression(void)
+{
+	int paren = 0, brack = 0, brace = 0;
+	tok_capture_begin();
+	while (token != TK_EOF)
+	{
+		if (paren == 0 && brack == 0 && brace == 0 &&
+		    (token == TK_COMMA || token == TK_CLOSEPA))
+			break;
+		if (token == TK_OPENPA) paren++;
+		else if (token == TK_CLOSEPA && paren > 0) paren--;
+		else if (token == TK_OPENBR) brack++;
+		else if (token == TK_CLOSEBR && brack > 0) brack--;
+		else if (token == TK_BEGIN) brace++;
+		else if (token == TK_END && brace > 0) brace--;
+		get_token();
+	}
+	tok_capture_stop();
+	return tok_capture_save(tok_capture_count() - 1);
+}
+
+static void generic_selection(void)
+{
+	Type ctype, conv, atype;
+	void *chosen = NULL;
+	void *default_snap = NULL;
+	int have_match = 0, is_default, is_selected;
+
+	get_token(); /* consume _Generic */
+	skip(TK_OPENPA);
+	assignment_expression();
+	ctype = optop->type;
+	operand_pop();
+	generic_control_type(&ctype, &conv);
+	skip(TK_COMMA);
+	while (token != TK_CLOSEPA && token != TK_EOF)
+	{
+		is_default = 0;
+		is_selected = 0;
+		if (token == KW_DEFAULT)
+		{
+			is_default = 1;
+			get_token();
+		}
+		else
+		{
+			if (!type_specifier(&atype))
+				error("_Generic关联类型错误");
+			if (token != TK_COLON && token != TK_COMMA && token != TK_CLOSEPA)
+				abstract_declarator(&atype);
+			if (!have_match && generic_type_equal(&conv, &atype))
+			{
+				have_match = 1;
+				is_selected = 1;
+			}
+		}
+		skip(TK_COLON);
+		{
+			void *snap = generic_capture_expression();
+			if (is_selected && !chosen)
+				chosen = snap;
+			else if (is_default && !default_snap)
+				default_snap = snap;
+			else
+				tok_snap_free(snap);
+		}
+		if (token == TK_COMMA)
+		{
+			get_token();
+			if (token == TK_CLOSEPA)
+				break;
+		}
+		else
+			break;
+	}
+	skip(TK_CLOSEPA);
+	if (!chosen && default_snap)
+		chosen = default_snap;
+	else if (default_snap && chosen != default_snap)
+		tok_snap_free(default_snap);
+	if (!chosen)
+		error("_Generic没有匹配的类型");
+	tok_snap_replay_tail(chosen);
+	tok_snap_free(chosen);
+	assignment_expression();
+}
+
 void primary_expression()
 {
 	int t, r,addr;
@@ -2915,7 +3114,14 @@ void primary_expression()
 	switch(token) 
 	{
     case TK_CINT: 
-        operand_push(&int_type, SC_GLOBAL, tkvalue64);
+        {
+            Type num_type = int_type;
+            if (tkint_long == 1)
+                num_type.t = T_LONG;
+            else if (tkint_long >= 2)
+                num_type.t = T_LONG | T_QLONGLONG;
+            operand_push(&num_type, SC_GLOBAL, tkvalue64);
+        }
 		get_token();
         break;
     case TK_CCHAR:
@@ -2931,6 +3137,9 @@ void primary_expression()
 		var_sym_put(&type, SC_GLOBAL, 0, addr);
         initializer(&type, addr, sec);  
         break;
+	case KW_GENERIC:
+		generic_selection();
+		break;
 	case TK_OPENPA:
 		get_token();
 		if (token == TK_BEGIN)
