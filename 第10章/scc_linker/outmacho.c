@@ -710,6 +710,12 @@ int macho_output_file(char *filename)
                 /* Windows CRT 启动辅助函数仅出现在不可达的 _entry 中，macOS 入口桩不调用它 */
                 if (strcmp(name, "__getmainargs") == 0)
                     continue;
+                /* 已在当前目标内定义的符号直接静态填入 GOT，不交给 dyld 绑定 */
+                if (s->Section == sec_text->index ||
+                    s->Section == sec_data->index ||
+                    s->Section == sec_rdata->index ||
+                    s->Section == sec_bss->index)
+                    continue;
                 *p++ = 0x10 | 1; /* SET_DYLIB_ORDINAL_IMM, libSystem ordinal 1 */
                 *p++ = 0x40;     /* SET_SYMBOL_TRAILING_FLAGS_IMM */
                 *p++ = '_';
@@ -867,6 +873,28 @@ int macho_output_file(char *filename)
         memcpy(filebuf + rdata_fileoff, sec_rdata->data, rdata_size);
     if (data_size > 0)
         memcpy(filebuf + data_fileoff, sec_data->data, data_size);
+    /* 已定义符号经由本文件内 GOT 槽访问时，直接写入解析后的地址 */
+    for (i = 0; i < nsyms; i++) {
+        CoffSym *s;
+        unsigned long long sym_addr = 0;
+        int defined = 0;
+        if (!got_index || got_index[i] <= 0)
+            continue;
+        s = &((CoffSym *)sec_symtab->data)[i];
+        if (s->Section == sec_text->index) {
+            sym_addr = text_vmaddr + s->Value; defined = 1;
+        } else if (s->Section == sec_data->index) {
+            sym_addr = data_vmaddr + s->Value; defined = 1;
+        } else if (s->Section == sec_rdata->index) {
+            sym_addr = rdata_vmaddr + s->Value; defined = 1;
+        } else if (s->Section == sec_bss->index) {
+            sym_addr = bss_vmaddr + s->Value; defined = 1;
+        }
+        if (defined) {
+            unsigned long long slot_off = data_fileoff + data_size + (got_index[i] - 1) * 8;
+            put64(filebuf + slot_off, sym_addr);
+        }
+    }
     if (bind_len > 0)
         memcpy(filebuf + linkedit_fileoff, bindbuf, bind_len);
 
