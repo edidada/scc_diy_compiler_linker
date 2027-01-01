@@ -800,6 +800,7 @@ static void process_text(const char *text, FILE *out, const char *display, int d
     if(depth>32){ pp_file=display; error("头文件包含层次过深"); return; }
     Cond stack[64]; int sp=0; int active=1; int logical_line=1;
     const char *prev_file=pp_file; pp_file=display;
+    const char *cur_file=display;
     const char *p=text;
     int guard=0;
     while(*p || guard==0){
@@ -844,7 +845,7 @@ static void process_text(const char *text, FILE *out, const char *display, int d
             if(!strcmp(dir,"if") || !strcmp(dir,"ifdef") || !strcmp(dir,"ifndef")){
                 int parent=active, cond=0;
                 if(parent){
-                    if(!strcmp(dir,"if")) cond=eval_if(rest,logical_line,display,display);
+                    if(!strcmp(dir,"if")) cond=eval_if(rest,logical_line,cur_file,display);
                     else if(!strcmp(dir,"ifdef")){
                         char *r=rest; int a=0; while(r[a]&&is_idc(r[a])) a++; char *nm=xstrndup(r,a); cond=macro_find(nm)!=NULL; free(nm);
                     } else {
@@ -859,7 +860,7 @@ static void process_text(const char *text, FILE *out, const char *display, int d
                 if(sp==0){ pp_file=display; pp_line=logical_line; error("#elif 没有匹配的 #if"); }
                 Cond *c=&stack[sp-1];
                 if(c->parent_ok && !c->seen_true && !c->seen_else){
-                    int v=eval_if(rest,logical_line,display,display);
+                    int v=eval_if(rest,logical_line,cur_file,display);
                     c->active=v!=0;
                     if(v) c->seen_true=1;
                 } else c->active=0;
@@ -882,7 +883,7 @@ static void process_text(const char *text, FILE *out, const char *display, int d
                     char *nm=xstrndup(rest,a); macro_remove(nm); free(nm);
                     fputs("\r\n",out);
                 } else if(!strcmp(dir,"include")){
-                    PBuf ex; pb_init(&ex); expand_to_buf(rest,&ex,NULL,logical_line,display);
+                    PBuf ex; pb_init(&ex); expand_to_buf(rest,&ex,NULL,logical_line,cur_file);
                     char *s=ex.s; while(*s==' '||*s=='\t') s++;
                     char *inc=NULL;
                     if(*s=='<' || *s=='"'){
@@ -901,10 +902,24 @@ static void process_text(const char *text, FILE *out, const char *display, int d
                 } else if(!strcmp(dir,"error")){
                     pp_file=display; pp_line=logical_line; error("#error %s",rest);
                 } else if(!strcmp(dir,"line")){
-                    PBuf ex; pb_init(&ex); expand_to_buf(rest,&ex,NULL,logical_line,display);
-                    int newline=atoi(ex.s);
+                    PBuf ex; pb_init(&ex); expand_to_buf(rest,&ex,NULL,logical_line,cur_file);
+                    char *s=ex.s; while(*s==' '||*s=='\t') s++;
+                    char *endp=s;
+                    long newline=strtol(s,&endp,10);
+                    if(endp>s && newline>0) logical_line=(int)newline-1;
+                    while(*endp==' '||*endp=='\t') endp++;
+                    if(*endp=='"'){
+                        PBuf fb; pb_init(&fb); char *r=endp+1;
+                        while(*r && *r!='"'){
+                            if(*r=='\\' && r[1]){ r++; pb_ch(&fb,*r++); }
+                            else pb_ch(&fb,*r++);
+                        }
+                        if(*r=='"' && fb.len>0){
+                            if(cur_file!=display) free((void *)cur_file);
+                            cur_file=pb_take(&fb); pp_file=cur_file;
+                        } else { free(fb.s); }
+                    }
                     free(ex.s);
-                    if(newline>0) logical_line=newline-1;
                     fputs("\r\n",out);
                 } else if(!strcmp(dir,"pragma")){
                     char *pr=rest;
@@ -932,7 +947,7 @@ static void process_text(const char *text, FILE *out, const char *display, int d
                 fputs("\r\n",out);
             }
         } else if(cur_active){
-            PBuf ex; pb_init(&ex); expand_to_buf(ln,&ex,NULL,logical_line,display);
+            PBuf ex; pb_init(&ex); expand_to_buf(ln,&ex,NULL,logical_line,cur_file);
             char *merged=concat_strings(ex.s);
             fwrite(merged,1,strlen(merged),out); fputs("\r\n",out); free(merged); free(ex.s);
         } else {

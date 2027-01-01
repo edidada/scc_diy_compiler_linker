@@ -10,21 +10,28 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，无符号整数转换与运算语义补充轮后）：
+当前基线（macos 分支，`#line` 文件名与 `__FILE__` 补充轮后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 29 | 29 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 30 | 30 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 215 | 2 | 1 | 2 | 0 |
 | `tinycc/tests/tests2` | 150 | 71 | 38 | 12 | 29 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| **合计** | **500** | **416** | **40** | **13** | **31** | **3** |
+| **合计** | **501** | **417** | **40** | **13** | **31** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：空结构体初始化/复合字面量初始化器（1：00216）；浮点用例已能通过声明/链接阶段，剩余为实际浮点运算/SSE ABI 与 `%f` 输出（00174 链接缺 `sin`、00175/00195 输出不匹配、00204 缺少左值）。
 - tinycc/tests2：输出不匹配（29，包含可编译但 ABI/输出或未实现浮点运算的用例）、缺少类型区分符（11：`inline`/`_Alignas`/`_Atomic`/`typeof` 等 C11/GNU 声明）、缺少标识符或常量（5，GNU 扩展/指定初始化器）、链接失败（12，含缺 `main` 的负向用例、`__atomic_*` 等未实现内建）、其他编译错误（类型尺寸未知 4、VLA 未声明 2、其他 8）。
 - wacc：全部 101 个 valid 用例通过，无失败。
+
+本轮修复（M6 预处理器：`#line` 文件名与 `__FILE__`）：
+
+- 预处理器的 `#line` 指令在更新行号的同时解析可选的文件名字符串（支持转义），并让后续 `__FILE__`/`__LINE__` 使用虚拟文件名与行号；`#line N` 不带文件名时保留当前虚拟文件名。
+- `#if`/`#elif` 表达式中的 `__FILE__` 也读取虚拟文件名，而相对 `#include` 和 `#pragma once` 仍按真实源文件路径解析，避免 `#line` 破坏头文件搜索。
+- 新增回归 `tests/scc_suite/advanced/16_preprocessor_line_file.c`，覆盖 `#line N "file"`、仅 `#line N`、多次 `#line`、`__FILE__` 字符串内容及 `#if __LINE__` 条件；测试不使用自增运算符，兼容 PE compile/link-only 回归。
+- 影响：c-testsuite 保持 215/220，tests/scc_suite 29→30，TinyCC tests2 71/150，wacc 101/101，多套件合计 416/500→417/501；PE `run_scc_suite.sh` 39/43→40/44（4 项既有 PE 限制不变）。
 
 本轮修复（无符号整数转换与运算语义）：
 
