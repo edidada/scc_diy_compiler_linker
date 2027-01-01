@@ -72,7 +72,7 @@ def run_scc_compile(scc, src, obj, cwd, timeout=15):
 
 
 def link_obj(obj, exe, cwd):
-    rc, out, err = sh(["cc"] + link_flags() + ["-o", str(exe), str(obj)],
+    rc, out, err = sh(["cc"] + link_flags() + ["-o", str(exe), str(obj), "-lm"],
                       cwd=cwd, timeout=30)
     if rc != 0 or not Path(exe).exists():
         return False, (out + err).decode("utf-8", "replace")
@@ -179,7 +179,7 @@ class SuiteResult:
 
 
 def run_positive_case(scc, work, case_name, src, expected_fn=None,
-                      extra_objs=None):
+                      extra_objs=None, run_args=None):
     """返回 (status, kind, reason)。status: pass/compile/link/runtime/output。"""
     d = work / case_name.replace("/", "_")
     if d.exists():
@@ -198,13 +198,13 @@ def run_positive_case(scc, work, case_name, src, expected_fn=None,
                 return "compile", classify_compile_error(msg2), normalize_reason(msg2)
             objs.append(eobj)
     exe = d / "case"
-    rc, out, err = sh(["cc"] + link_flags() + ["-o", str(exe)] + [str(o) for o in objs],
+    rc, out, err = sh(["cc"] + link_flags() + ["-o", str(exe)] + [str(o) for o in objs] + ["-lm"],
                       cwd=d, timeout=30)
     if rc != 0 or not exe.exists():
         msg = (out + err).decode("utf-8", "replace")
         return "link", "链接失败", normalize_reason(msg)
     try:
-        p = subprocess.run([str(exe)], cwd=d, stdout=subprocess.PIPE,
+        p = subprocess.run([str(exe)] + list(run_args or []), cwd=d, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, timeout=8)
     except subprocess.TimeoutExpired:
         return "runtime", "运行超时", "运行超时"
@@ -289,9 +289,11 @@ def suite_tinycc(base, scc, work):
             r.total -= 1
             continue
         expected_text = exp_file.read_bytes().replace(b"\r\n", b"\n")
+        # 对齐 TinyCC tests/tests2/Makefile 中的 31_args.test ARGS 设置。
+        run_args = ["arg1", "arg2", "arg3", "arg4", "arg5"] if src.stem == "31_args" else []
         st, kind, reason = run_positive_case(
             scc, work, "tcc_" + src.stem, src,
-            expected_fn=lambda t=expected_text: (0, t))
+            expected_fn=lambda t=expected_text: (0, t), run_args=run_args)
         if st == "pass":
             r.passed += 1
         else:

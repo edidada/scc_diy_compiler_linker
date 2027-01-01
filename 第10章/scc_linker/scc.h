@@ -91,6 +91,7 @@ enum e_TokenCode
 
     /* 常量 */
     TK_CINT,		// 整型常量
+    TK_CFLOAT,		// 浮点常量
     TK_CCHAR,		// 字符常量
     TK_CSTR,		// 字符串常量
 
@@ -401,6 +402,7 @@ extern int tkvalue;
 extern long long tkvalue64;
 extern int tkint_long;
 extern int tkint_unsigned;
+extern int tkfloat_kind;				// 浮点常量后缀: 0=double, 1=float, 2=long double
 extern int line_num;
 extern int output_type;
 int elf_hash(char *name);

@@ -53,7 +53,7 @@ def main():
                 rec["compile_out"] = p.stdout.decode("utf-8", "replace")[-300:]
                 rec["compile_rc"] = p.returncode
                 if p.returncode == 0 and obj.exists():
-                    link = subprocess.run(["cc", "-no-pie", "-o", str(exe), str(obj)], stdout=subprocess.PIPE,
+                    link = subprocess.run(["cc", "-no-pie", "-o", str(exe), str(obj), "-lm"], stdout=subprocess.PIPE,
                                           stderr=subprocess.STDOUT, timeout=10, cwd=d)
                     rec["compile_out"] += link.stdout.decode("utf-8", "replace")[-300:]
                     if link.returncode != 0:

@@ -28,6 +28,8 @@
 - M6 预处理器补充（`#line` 可选文件名更新虚拟 `__FILE__`，`#line N` 保留文件名，`#if` 与相对 include 分别使用虚拟名和物理路径）后：c-testsuite 保持 `215/220`；`tests/scc_suite` 29→30；PE `run_scc_suite.sh` 39/43→40/44；TinyCC tests2 保持 `71/150`，wacc `101/101`，多套件合计 `416/500`→`417/501`。
 - M7/M8 聚合初始化器补充（花括号标量/空结构体复合字面量、匿名结构体联合体分组、范围与嵌套成员指示符、局部聚合零填充、灵活数组尺寸、成员字符串化）后：c-testsuite `215→216/220`（00216 通过）；`tests/scc_suite` 30→31；PE `run_scc_suite.sh` 40/44→41/45；TinyCC tests2 71/150，wacc 101/101，多套件合计 `417/501`→`419/502`。
 - 剩余 4 个失败分类：实际浮点运算与 SSE ABI/`%f` 输出（00174 缺 `sin`、00175/00195 输出不匹配、00204 缺少左值）。
+- 标量浮点与 SSE ABI 轮（浮点/二进制字面量、SSE2 算术/比较/转换、System V xmm 参数与返回值、8 位形参 REX 存储修复、链接追加 `-lm`、TinyCC `31_args` 参数）后：c-testsuite `216→219/220`（00174、00175、00195 通过）；`FAIL_COMPILE=1`（仅剩 00204 缺少左值），`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。TinyCC tests2 `71→80/150`，`tests/scc_suite` 31→32，多套件合计 `419/502→432/503`。
+- 剩余 1 个失败分类：00204 对结构体返回函数调用结果直接做成员访问（`fr_hfa11().a`）仍报缺少左值。
 - `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 41/45 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
 
 ## 里程碑
@@ -71,10 +73,10 @@
 - 验收：整数类型与无符号语义用例通过。
 
 ### M10 浮点与可变参数
-- [ ] `float`/`double` 内存布局与 SSE2 运算、比较、转换（部分完成：`float`/`double` 声明、4/8 字节存储、`sizeof`、全局/局部/结构体成员初始化已支持，仍按整数语义运算）。
-- [ ] System V AMD64 浮点参数/返回值寄存器（xmm0-xmm7）与 `al` 向量寄存器个数。
-- [ ] `%f/%g/%e` 等 `printf` 可变参数浮点传递。
-- [ ] `math.h` 相关 libc 符号绑定。
+- [x] `float`/`double` 内存布局与 SSE2 运算、比较、转换（支持浮点字面量、SSE2 标量算术/比较、整数与浮点互转、全局/局部初始化）。
+- [x] System V AMD64 浮点参数/返回值寄存器（xmm0-xmm7）与 `al` 向量寄存器个数。
+- [ ] `%f/%g/%e` 等 `printf` 可变参数浮点传递（标量浮点可变参数默认提升与 `al` 设置已完成；`00204` 的 HFA/结构体返回成员访问仍待补）。
+- [x] `math.h` 相关 libc 符号绑定（测试链接目标文件后追加 `-lm`）。
 - 验收：浮点相关用例通过。
 
 ### M11 220/220 门禁

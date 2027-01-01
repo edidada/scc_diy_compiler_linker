@@ -10,31 +10,31 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，M7/M8 聚合初始化器补充轮后）：
+当前基线（macos 分支，标量浮点与 SSE ABI 补充轮后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 31 | 31 | 0 | 0 | 0 | 0 |
-| `c-testsuite/tests/single-exec` | 220 | 216 | 1 | 1 | 2 | 0 |
-| `tinycc/tests/tests2` | 150 | 71 | 38 | 12 | 29 | 3 |
+| `tests/scc_suite` | 32 | 32 | 0 | 0 | 0 | 0 |
+| `c-testsuite/tests/single-exec` | 220 | 219 | 1 | 0 | 0 | 0 |
+| `tinycc/tests/tests2` | 150 | 80 | 38 | 10 | 22 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| **合计** | **502** | **419** | **39** | **13** | **31** | **3** |
+| **合计** | **503** | **432** | **39** | **10** | **22** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
-- c-testsuite：剩余 4 个失败均属浮点/SSE ABI 与 `%f` 输出（00174 链接缺 `sin`、00175/00195 输出不匹配、00204 缺少左值）。
-- tinycc/tests2：输出不匹配（29，包含可编译但 ABI/输出或未实现浮点运算的用例）、缺少类型区分符（11：`inline`/`_Alignas`/`_Atomic`/`typeof` 等 C11/GNU 声明）、缺少标识符或常量（5，GNU 扩展/指定初始化器）、链接失败（12，含缺 `main` 的负向用例、`__atomic_*` 等未实现内建）、其他编译错误（类型尺寸未知 4、VLA 未声明 2、其他 8）。
+- c-testsuite：仅剩 `00204` 编译失败（`fr_hfa11().a` 对结构体返回值直接取成员，语法层报缺少左值）；浮点/`%f` 与 `sin` 链接相关失败已清零。
+- tinycc/tests2：输出不匹配（22）、缺少类型区分符（11：`inline`/`_Alignas`/`_Atomic`/`typeof`/`__thread` 等 C11/GNU 声明）、链接失败（10，主要是缺 `main` 的负向/驱动类用例及未实现符号）、缺少标识符或常量（4）、类型尺寸未知（4）、VLA 未声明（2）、其他（6）。
 - wacc：全部 101 个 valid 用例通过，无失败。
 
-本轮修复（M7/M8 聚合初始化器与匿名成员语义）：
+本轮修复（标量浮点、SSE 调用 ABI 与测试脚本补充）：
 
-- 初始化器支持标量外层多余花括号（`{ (1) }`）、空结构体复合字面量 `(empty_s){}`、全局/局部结构体复合字面量表达式复制，并在 ELF 后端按目标类型尺寸逐字节复制聚合值（含从临时槽/强制转换值复制），同时把全局复合字面量中的重定位条目迁移到目标全局变量。
-- 匿名结构体/联合体展开成员增加分组元数据，支持 `union UV guv = {{6,5}}`、嵌套 `.b`/`.a` 指定初始化器按匿名聚合整体初始化。
-- 补齐局部/全局未加花括号的嵌套数组成员、字符串成员扁平初始化、数组与嵌套成员范围指示符 `[a ... b] = expr`、连续成员指示符 `.a.j = expr`，以及局部聚合初始化前按对象大小清零，确保省略成员为 0。
-- 灵活数组成员 `[]` 在结构体布局中按 0 字节计，修复 `sizeof(struct W)` 被减成负贡献的问题；字符串化 `#x` 对 `.`/`->` 两侧不再插入空格（`guv.b` 保持原样）。
-- 修复词法器对换页符/垂直制表符的空白处理；修正 `initializer_paren_is_aggregate` 对结构体类型转换与标量括号表达式的区分，避免破坏 00205 的扁平全局结构体数组初始化。
-- 新增回归 `tests/scc_suite/advanced/17_aggregate_initializer_semantics.c`，覆盖上述初始化器、匿名成员、范围/嵌套指示符、灵活数组 `sizeof` 与成员字符串化；PE 后端以编译/链接冒烟模式纳入回归。
-- 影响：c-testsuite 215→216（00216 通过），tests/scc_suite 30→31，TinyCC tests2 保持 71/150，wacc 101/101，多套件合计 417/501→419/502；PE `run_scc_suite.sh` 40/44→41/45（4 项既有 PE 限制不变）。
+- 词法/语法新增浮点字面量（十进制/十六进制浮点、小数/指数、`f`/`F`/`l`/`L` 后缀及 `.123` 形式）与二进制整数字面量 `0b...`，并同步 token 快照中的浮点后缀状态。
+- ELF/Mach-O 后端补齐标量 `float`/`double` 的原始位模式存储、SSE2 算术与比较、整数/浮点双向转换（含 `double→unsigned long long` 超 `2^63` 分支）、浮点赋值与强制转换；修复显式转换前提前覆盖源类型导致转换丢失的问题。
+- System V AMD64 调用约定按实参类型分别分配 6 个 GP 参数寄存器与 8 个 xmm 参数寄存器，栈参数逆序压栈并保持 16 字节对齐，设置 `al` 为 xmm 实参数；形参按各自类型从 GP/xmm/栈取回局部槽，支持浮点返回通过 xmm0 传回。
+- 修复 8 位形参存储到内存时 RDI/RSI/RDX/RCX 必须带 REX 前缀的问题（此前写入的是 BH/CH/DH 寄存器），使 `char` 形参在函数调用中正确传递。
+- `scripts/run_c_testsuite.py` 与 `scripts/run_multi_suite.py` 在目标文件之后追加 `-lm`（仅链接库参数，不改变编译器后端）；`run_multi_suite.py` 为 TinyCC `31_args` 传入上游 Makefile 约定的 5 个命令行参数，并同步完善链接顺序。
+- 新增回归 `tests/scc_suite/advanced/18_scalar_float_abi.c`，覆盖浮点字面量、算术、比较、参数/返回值、强制转换、二进制字面量、字符形参传递与可变参数 `%f`；PE 后端以编译/链接冒烟模式纳入回归。
+- 影响：c-testsuite 216→219（00174、00175、00195 通过），tests/scc_suite 31→32，TinyCC tests2 71→80（110_average、121_struct_return、132_bound_test、134_double_to_signed、137_funcall_struct_args、13_integer_literals、23_type_coercion、49_bracket_evaluation、31_args 通过），wacc 保持 101/101，多套件合计 419/502→432/503；PE `run_scc_suite.sh` 41/45→42/46（4 项既有 PE 限制不变）。
 
 本轮修复（M6 预处理器：`#line` 文件名与 `__FILE__`）：
 

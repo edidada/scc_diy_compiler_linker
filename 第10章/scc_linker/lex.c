@@ -10,6 +10,8 @@ int tkvalue;
 long long tkvalue64;					// 单词值(单词为整型常量)
 int tkint_long;					// 整型常量后缀: 0=int, 1=long, 2=long long
 int tkint_unsigned;				// 整型常量带 u/U 后缀
+int tkfloat_kind;				// 浮点常量后缀: 0=double, 1=float, 2=long double
+static int num_is_float;
 char ch;						// 当前取到的源码字符
 int token;						// 单词编码
 int line_num;					// 行号
@@ -134,28 +136,272 @@ void parse_identifier()
 /***********************************************************
  * 功能:	解析整型常量
  **********************************************************/
-void parse_num()
+static void num_append(char c)
 {
+	dynstring_chcat(&tkstr, c);
+	dynstring_chcat(&sourcestr, c);
+}
+
+static void parse_num_common(int leading_dot)
+{
+	int is_float = 0;
+	int suffix_len = 0;
+	int kind = 0;
 	int base = 10;
 	unsigned long long val = 0;
+	char numbuf[512];
+	unsigned long long bits;
 	char *q;
+	int n;
+	float fv;
+	double dv;
+	long double lv;
 
+	num_is_float = 0;
+	tkfloat_kind = 0;
 	dynstring_reset(&tkstr);
 	dynstring_reset(&sourcestr);
-	/* 收集整数字面量及后缀 */
-	while (is_digit(ch) || (ch >= 'a' && ch <= 'z') ||
-	       (ch >= 'A' && ch <= 'Z') || ch == '.')
+
+	if (leading_dot)
 	{
-		dynstring_chcat(&tkstr, ch);
-		dynstring_chcat(&sourcestr, ch);
-		getch();
+		char first_dot = '.';
+		(void)first_dot;
+		num_append('.');
+		is_float = 1;
+		while (is_digit(ch))
+		{
+			num_append(ch);
+			getch();
+		}
 	}
+	else
+	{
+		char first = ch;
+		num_append(ch);
+		getch();
+		if (first == '0' && (ch == 'x' || ch == 'X'))
+		{
+			num_append(ch);
+			getch();
+			while ((ch >= '0' && ch <= '9') ||
+			       (ch >= 'a' && ch <= 'f') ||
+			       (ch >= 'A' && ch <= 'F'))
+			{
+				num_append(ch);
+				getch();
+			}
+			if (ch == '.')
+			{
+				is_float = 1;
+				num_append(ch);
+				getch();
+				while ((ch >= '0' && ch <= '9') ||
+				       (ch >= 'a' && ch <= 'f') ||
+				       (ch >= 'A' && ch <= 'F'))
+				{
+					num_append(ch);
+					getch();
+				}
+			}
+			if (ch == 'p' || ch == 'P')
+			{
+				is_float = 1;
+				num_append(ch);
+				getch();
+				if (ch == '+' || ch == '-')
+				{
+					num_append(ch);
+					getch();
+				}
+				while (is_digit(ch))
+				{
+					num_append(ch);
+					getch();
+				}
+			}
+			if (is_float)
+			{
+				if (ch == 'f' || ch == 'F')
+				{
+					kind = 1;
+					suffix_len = 1;
+					num_append(ch);
+					getch();
+				}
+				else if (ch == 'l' || ch == 'L')
+				{
+					kind = 2;
+					suffix_len = 1;
+					num_append(ch);
+					getch();
+				}
+			}
+			else
+			{
+				while (ch == 'u' || ch == 'U' || ch == 'l' || ch == 'L')
+				{
+					num_append(ch);
+					getch();
+				}
+			}
+		}
+		else if (first == '0' && (ch == 'b' || ch == 'B'))
+		{
+			base = 2;
+			num_append(ch);
+			getch();
+			while (ch == '0' || ch == '1' || ch == 'u' || ch == 'U' ||
+			       ch == 'l' || ch == 'L')
+			{
+				num_append(ch);
+				getch();
+			}
+		}
+		else
+		{
+			while (is_digit(ch))
+			{
+				num_append(ch);
+				getch();
+			}
+			if (ch == '.')
+			{
+				is_float = 1;
+				num_append(ch);
+				getch();
+				while (is_digit(ch))
+				{
+					num_append(ch);
+					getch();
+				}
+			}
+			if (ch == 'e' || ch == 'E')
+			{
+				is_float = 1;
+				num_append(ch);
+				getch();
+				if (ch == '+' || ch == '-')
+				{
+					num_append(ch);
+					getch();
+				}
+				while (is_digit(ch))
+				{
+					num_append(ch);
+					getch();
+				}
+			}
+			if (is_float)
+			{
+				if (ch == 'f' || ch == 'F')
+				{
+					kind = 1;
+					suffix_len = 1;
+					num_append(ch);
+					getch();
+				}
+				else if (ch == 'l' || ch == 'L')
+				{
+					kind = 2;
+					suffix_len = 1;
+					num_append(ch);
+					getch();
+				}
+			}
+			else
+			{
+				while (ch == 'u' || ch == 'U' || ch == 'l' || ch == 'L')
+				{
+					num_append(ch);
+					getch();
+				}
+			}
+		}
+	}
+
+	if (leading_dot)
+	{
+		if (ch == 'e' || ch == 'E')
+		{
+			num_append(ch);
+			getch();
+			if (ch == '+' || ch == '-')
+			{
+				num_append(ch);
+				getch();
+			}
+			while (is_digit(ch))
+			{
+				num_append(ch);
+				getch();
+			}
+		}
+		if (ch == 'f' || ch == 'F')
+		{
+			kind = 1;
+			suffix_len = 1;
+			num_append(ch);
+			getch();
+		}
+		else if (ch == 'l' || ch == 'L')
+		{
+			kind = 2;
+			suffix_len = 1;
+			num_append(ch);
+			getch();
+		}
+	}
+
 	dynstring_chcat(&tkstr, '\0');
 	dynstring_chcat(&sourcestr, '\0');
+
+	if (is_float)
+	{
+		n = (int)strlen(tkstr.data);
+		if (n - suffix_len >= (int)sizeof(numbuf))
+			n = (int)sizeof(numbuf) - 1 + suffix_len;
+		if (n > suffix_len)
+			memcpy(numbuf, tkstr.data, n - suffix_len);
+		numbuf[n - suffix_len] = '\0';
+		if (kind == 1)
+		{
+			fv = (float)strtod(numbuf, NULL);
+			bits = 0;
+			memcpy(&bits, &fv, sizeof(fv));
+			tkvalue64 = (long long)bits;
+		}
+		else if (kind == 2)
+		{
+			lv = strtold(numbuf, NULL);
+			dv = (double)lv;
+			bits = 0;
+			memcpy(&bits, &dv, sizeof(dv));
+			tkvalue64 = (long long)bits;
+		}
+		else
+		{
+			dv = strtod(numbuf, NULL);
+			bits = 0;
+			memcpy(&bits, &dv, sizeof(dv));
+			tkvalue64 = (long long)bits;
+		}
+		tkvalue = (int)tkvalue64;
+		tkint_long = 0;
+		tkint_unsigned = 0;
+		tkfloat_kind = kind;
+		num_is_float = 1;
+		return;
+	}
+
 	q = tkstr.data;
 	if (q[0] == '0' && (q[1] == 'x' || q[1] == 'X'))
 	{
 		base = 16;
+		q += 2;
+	}
+	else if (q[0] == '0' && (q[1] == 'b' || q[1] == 'B'))
+	{
+		base = 2;
 		q += 2;
 	}
 	else if (q[0] == '0' && q[1] != '\0')
@@ -188,6 +434,11 @@ void parse_num()
 		tkvalue64 = (long long)val;
 	else
 		tkvalue64 = (long long)(int)val;
+}
+
+void parse_num()
+{
+	parse_num_common(0);
 }
 
 /***********************************************************
@@ -373,6 +624,7 @@ void init_lex()
 	{TK_EOF,		NULL,	 "End_Of_File",	NULL,	NULL},
                      	     	     
 	{TK_CINT,		NULL,	 	"整型常量",	NULL,	NULL},        
+	{TK_CFLOAT,		NULL,	 	"浮点常量",	NULL,	NULL},        
 	{TK_CCHAR,		NULL,		"字符常量",	NULL,	NULL},        
 	{TK_CSTR,		NULL,		"字符串常量",	NULL,	NULL},	      
                      	     	     	  	
@@ -582,6 +834,7 @@ typedef struct SavedToken
 	int wide;
 	int num_long;
 	int num_unsigned;
+	int float_kind;
 } SavedToken;
 
 static SavedToken *cap_tokens;
@@ -623,6 +876,7 @@ static void cap_record_current(void)
 	st->wide = tkstr_wide;
 	st->num_long = tkint_long;
 	st->num_unsigned = tkint_unsigned;
+	st->float_kind = tkfloat_kind;
 	if (token == TK_CSTR || token == TK_CCHAR)
 	{
 		st->count = tkstr.count;
@@ -643,6 +897,7 @@ static void cap_restore_token(SavedToken *st)
 	tkstr_wide = st->wide;
 	tkint_long = st->num_long;
 	tkint_unsigned = st->num_unsigned;
+	tkfloat_kind = st->float_kind;
 	if (st->data)
 	{
 		dynstring_reset(&tkstr);
@@ -715,6 +970,7 @@ static SavedToken snap_make_current(void)
 	st.wide = tkstr_wide;
 	st.num_long = tkint_long;
 	st.num_unsigned = tkint_unsigned;
+	st.float_kind = tkfloat_kind;
 	if (token == TK_CSTR || token == TK_CCHAR)
 	{
 		st.count = tkstr.count;
@@ -849,7 +1105,7 @@ void get_token()
     case '4': case '5': case '6': case '7':
     case '8': case '9':
 		parse_num();
-		token = TK_CINT;
+		token = num_is_float ? TK_CFLOAT : TK_CINT;
 		break;
     case '+':
 		getch();
@@ -935,7 +1191,12 @@ void get_token()
 		break;
 	case '.':
 		getch();
-		if(ch == '.')
+		if(is_digit(ch))
+		{
+			parse_num_common(1);
+			token = num_is_float ? TK_CFLOAT : TK_CINT;
+		}
+		else if(ch == '.')
 		{
 			getch();
 			if(ch != '.')

@@ -3429,6 +3429,14 @@ void primary_expression()
         }
 		get_token();
         break;
+    case TK_CFLOAT:
+        {
+            Type num_type = int_type;
+            num_type.t = (tkfloat_kind == 1) ? T_FLOAT : T_DOUBLE;
+            operand_push(&num_type, SC_GLOBAL, tkvalue64);
+        }
+        get_token();
+        break;
     case TK_CCHAR:
         operand_push(&int_type, SC_GLOBAL, tkvalue);
 		get_token();
@@ -3487,7 +3495,6 @@ void primary_expression()
 				unary_expression();
 				if (optop->r & SC_LVAL)
 					load_1(REG_ANY, optop);
-				optop->type = ct;
 				optop->r &= ~SC_LVAL;
 				gen_cast(&ct);
 			}
