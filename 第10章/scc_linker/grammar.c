@@ -1012,31 +1012,61 @@ void struct_declaration(int *maxalign,int *offset,Symbol ***ps)
 
 	while (1)
 	{
+		int is_bitfield = 0;
+		long long bit_width = 0;
 		v = 0;
 		type1 = btype;
-		declarator(&type1, &v, &force_align);
-		size = type_size(&type1, &align);
-		if (force_align & ALIGN_SET)
-			align = force_align & ~ALIGN_SET;
-		if (align < 1)
-			align = 1;
-		if (align > *maxalign)
-			*maxalign = align;
-		if (struct_decl_is_union)
+		force_align = 0;
+		if (token == TK_COLON)
 		{
-			here_off = 0;
-			if (size > struct_decl_maxsize)
-				struct_decl_maxsize = size;
+			/* anonymous bit-field padding, e.g. int : 3; */
+			is_bitfield = 1;
+			get_token();
+			if (!try_const_expr(&bit_width))
+			{
+				while (token != TK_SEMICOLON && token != TK_COMMA && token != TK_EOF)
+					get_token();
+			}
 		}
 		else
 		{
-			*offset = calc_align(*offset, align);
-			here_off = *offset;
-			*offset += size;
+			declarator(&type1, &v, &force_align);
+			if (token == TK_COLON)
+			{
+				is_bitfield = 1;
+				get_token();
+				if (!try_const_expr(&bit_width))
+				{
+					while (token != TK_SEMICOLON && token != TK_COMMA && token != TK_EOF)
+						get_token();
+				}
+			}
 		}
-		ss = sym_push(v | SC_MEMBER, &type1, 0, here_off);
-		**ps = ss;
-		*ps = &ss->next;
+		if (!(is_bitfield && v == 0))
+		{
+			size = type_size(&type1, &align);
+			if (force_align & ALIGN_SET)
+				align = force_align & ~ALIGN_SET;
+			if (align < 1)
+				align = 1;
+			if (align > *maxalign)
+				*maxalign = align;
+			if (struct_decl_is_union)
+			{
+				here_off = 0;
+				if (size > struct_decl_maxsize)
+					struct_decl_maxsize = size;
+			}
+			else
+			{
+				*offset = calc_align(*offset, align);
+				here_off = *offset;
+				*offset += size;
+			}
+			ss = sym_push(v | SC_MEMBER, &type1, 0, here_off);
+			**ps = ss;
+			*ps = &ss->next;
+		}
 		if (token == TK_SEMICOLON || token == TK_EOF)
 			break;
 		skip(TK_COMMA);

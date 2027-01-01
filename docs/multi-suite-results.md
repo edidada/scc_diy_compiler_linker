@@ -10,23 +10,33 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，M7/M8 声明符与临时槽补充后）：
+当前基线（macos 分支，M6 预处理器与位域补充后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 23 | 23 | 0 | 0 | 0 | 0 |
-| `c-testsuite/tests/single-exec` | 220 | 207 | 13 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 59 | 70 | 8 | 13 | 3 |
+| `tests/scc_suite` | 24 | 24 | 0 | 0 | 0 | 0 |
+| `c-testsuite/tests/single-exec` | 220 | 208 | 12 | 0 | 0 | 0 |
+| `tinycc/tests/tests2` | 150 | 61 | 64 | 8 | 17 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| **合计** | **494** | **390** | **83** | **8** | **13** | **3** |
+| **合计** | **495** | **394** | **76** | **8** | **17** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
-- c-testsuite：缺少类型区分符/浮点类型（9，`float`/`double` 未实现）、`_Generic`（1）、VLA（1）、空结构体初始化/复合字面量（1）、枚举位域（1）。
-- tinycc/tests2：缺少类型区分符（19，`float`/`inline`/`_Alignas`/`_Atomic`/`typeof` 等 C11/GNU 声明）、输出不匹配（13）、缺少 `]`（6，VLA/复杂数组声明）、链接失败（8，其中 6 个为缺 `main` 的负向用例或平台专用模块）、缺少 `,`（5，位域/复杂声明）、缺少标识符或常量（5，GNU 扩展/指定初始化器）、找不到头文件（`pthread.h`/`setjmp.h`/`threads.h`/`stdatomic.h` 等）。
+- c-testsuite：缺少类型区分符/浮点类型（9，`float`/`double` 未实现）、`_Generic`（1）、VLA（1）、空结构体初始化/复合字面量（1）。
+- tinycc/tests2：缺少类型区分符（19，`float`/`inline`/`_Alignas`/`_Atomic`/`typeof` 等 C11/GNU 声明）、输出不匹配（17，包含新增可编译但 ABI/输出不匹配的用例）、缺少 `]`（6，VLA/复杂数组声明）、链接失败（8，其中 6 个为缺 `main` 的负向用例或平台专用模块）、缺少标识符或常量（5，GNU 扩展/指定初始化器）、找不到头文件（`pthread.h`/`setjmp.h`/`threads.h`/`stdatomic.h` 等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
 
-本轮修复（GNU 语句表达式与内建宏）：
+本轮修复（M6 预处理器与标准头补充）：
+
+- 修复 `#include<...>` 无空格写法：指令名解析不再吞掉紧跟的 `<` 字符（TinyCC 130/131 可继续到编译阶段）。
+- 预处理器新增 `__COUNTER__`、`__has_include`/`__has_include_next`（支持字符串、尖括号和宏展开参数）、`#pragma once`，并支持 `$` 作为标识符/宏名字符。
+- `#include` 相对路径规范化并支持 `#pragma once` 重复包含抑制，TinyCC `18_include` 通过。
+- 语法分析最小位域声明支持（`enum T x : 8;`、`unsigned x : 1;`、匿名位域），c-testsuite `00218` 与 TinyCC `92_enum_bitfield` 通过。
+- 多测试集脚本 `run_multi_suite.py` 改为直接使用源码绝对路径编译，保留源码目录相对头文件解析。
+- 新增回归：`tests/scc_suite/advanced/10_preproc_dollar_bitfield.c`，覆盖无空格 include、`__has_include`、`__COUNTER__`、`#pragma once`、`$` 标识符和位域声明。
+- 影响：c-testsuite 207→208（00218 通过），TinyCC tests2 59→61（18_include、92_enum_bitfield 通过），总计 390→394；PE 构建 33/37 既有 4 项限制不变。
+
+此前修复（GNU 语句表达式与内建宏）：
 
 - 语法分析支持 GNU 语句表达式 `({ ... })`：在表达式位置解析复合语句块和局部声明，作用域退出时恢复局部符号栈，最后一个表达式语句的值保留在操作数栈上；无值或控制流结尾时以 `int` 0 作为占位值，支持标签/`goto`、`return` 和嵌套控制流。
 - 预处理器新增内建预定义宏：`__SIZE_TYPE__`、`__PTRDIFF_TYPE__`、`__WCHAR_TYPE__`、`__INT_MAX__`、`__LONG_MAX__`、`__LONG_LONG_MAX__`、`__SCHAR_MAX__`、`__SHRT_MAX__`、`__STDC__`、`__STDC_VERSION__`、`_Bool`、`__builtin_expect(x,y)`、`__builtin_constant_p(x)`、`__attribute(x)`、`__extension__`。

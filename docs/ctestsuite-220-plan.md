@@ -18,13 +18,15 @@
 - 预处理器 M6 补充（GNU `__attribute__` 兼容展开与命名可变参数宏）后：`203/220` 通过（00210 通过）；`FAIL_COMPILE=17`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
 - M7/M8 声明符与临时槽补充后：`205/220` 通过（00209、00200 通过）；`FAIL_COMPILE=15`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
 - 多测试集轮次（GNU 语句表达式、`__builtin_expect` 与内建预定义宏）后：`207/220` 通过（00213、00214 通过）；`FAIL_COMPILE=13`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
-- 剩余 13 个编译失败分类：浮点 `float/double`（9：00113/00119/00123/00140/00174/00175/00178/00195/00204）；`_Generic`（1：00219）；VLA（1：00207）；空结构体初始化与复合字面量初始化器（1：00216）；枚举位域（1：00218）。
+- M6 预处理器补充（无空格 `#include<...>`、`#pragma once`、`__COUNTER__`、`__has_include/__has_include_next`、`$` 标识符）与最小位域解析后：`208/220` 通过（00218 通过）；`FAIL_COMPILE=12`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
+- 剩余 12 个编译失败分类：浮点 `float/double`（9：00113/00119/00123/00140/00174/00175/00178/00195/00204）；`_Generic`（1：00219）；VLA（1：00207）；空结构体初始化与复合字面量初始化器（1：00216）。
 - `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 33/37 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
 
 ## 里程碑
 
 ### M6 预处理器与标准头
 - [x] `#include` 搜索路径与内置最小头文件：`stdio.h`、`stdlib.h`、`string.h`、`stdint.h`、`stdarg.h`、`math.h`、`wchar.h`。
+- [x] `#include<...>` 无空格写法、相对包含路径规范化、`#pragma once`、`__COUNTER__`、`__has_include`/`__has_include_next`、`$` 标识符兼容（TinyCC 18_include/76_dollars 与无空格 include 用例）。
 - [x] 对象宏、函数宏、可变参数宏、`#`/`##`、递归抑制与 `#undef`。
 - [x] `#if/#ifdef/#ifndef/#elif/#else/#endif`、`defined`、常量表达式与 `#error/#line/#pragma`。
 - [x] 预定义宏 `__LINE__`/`__FILE__` 等。

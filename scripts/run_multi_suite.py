@@ -60,10 +60,8 @@ def link_flags():
 
 
 def run_scc_compile(scc, src, obj, cwd, timeout=15):
-    """把源码转为 CRLF 副本后用 SCC 编译为目标文件。"""
-    raw = Path(src).read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n")
-    local = Path(cwd) / (Path(src).stem + ".c")
-    local.write_bytes(raw)
+    """直接用源码绝对路径调用 SCC，保留同目录相对 #include 的解析能力。"""
+    local = Path(src).resolve()
     rc, out, err = sh([str(scc), "-o", str(obj), "-c", str(local)],
                       cwd=cwd, timeout=timeout)
     if rc == 124:

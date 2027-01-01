@@ -23,6 +23,45 @@ typedef struct Macro {
 static Macro *macros;
 static const char *pp_file;
 static int pp_line;
+static int pp_counter;
+
+#define MAX_ONCE_FILES 128
+static char *once_files[MAX_ONCE_FILES];
+static int once_count;
+
+static void normalize_path(const char *in, char *out, int cap){
+    const char *segs[256]; int lens[256]; int nseg=0, abs=0, pos=0, i, j;
+    const char *p=in;
+    if(*p=='/' || *p=='\\'){ abs=1; p++; }
+    while(*p){
+        while(*p=='/' || *p=='\\') p++;
+        if(!*p) break;
+        const char *st=p; while(*p && *p!='/' && *p!='\\') p++;
+        int len=(int)(p-st);
+        if(len==1 && st[0]=='.') continue;
+        if(len==2 && st[0]=='.' && st[1]=='.'){ if(nseg>0){ nseg--; continue; } }
+        if(nseg<256){ segs[nseg]=st; lens[nseg]=len; nseg++; }
+    }
+    if(abs && pos<cap-1) out[pos++]='/';
+    for(i=0;i<nseg;i++){
+        if(i && pos<cap-1) out[pos++]='/';
+        for(j=0;j<lens[i] && pos<cap-1;j++) out[pos++]=segs[i][j];
+    }
+    if(pos>=cap) pos=cap-1;
+    out[pos]=0;
+}
+
+static int once_has(const char *path){
+    char norm[1024]; int i; normalize_path(path,norm,sizeof(norm));
+    for(i=0;i<once_count;i++) if(!strcmp(once_files[i],norm)) return 1;
+    return 0;
+}
+
+static void once_add(const char *path){
+    char norm[1024]; int i; normalize_path(path,norm,sizeof(norm));
+    for(i=0;i<once_count;i++) if(!strcmp(once_files[i],norm)) return;
+    if(once_count<MAX_ONCE_FILES) once_files[once_count++]=xstrdup(norm);
+}
 
 static Macro *macro_find(const char *name){
     Macro *m;
@@ -70,7 +109,7 @@ static void macro_pop(const char *name){
         p=&(*p)->next;
     }
 }
-static int is_id0(char c){ return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||c=='_'; }
+static int is_id0(char c){ return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||c=='_'||c=='$'; }
 static int is_idc(char c){ return is_id0(c)||(c>='0'&&c<='9'); }
 static char *trim_dup(const char *s,int n){
     while(n>0 && (*s==' '||*s=='\t'||*s=='\r')){s++;n--;}
@@ -171,6 +210,9 @@ static char *stringify_tokens(const TokVec *arg){
     pb_ch(&b,'"'); return pb_take(&b);
 }
 
+static const char *builtin_header(const char *name);
+static int resolve_include_path(const char *inc, const char *curfile, char *out, int cap);
+
 static void expand_macro_body(TokVec *out, Macro *m, TokVec *raw, TokVec *expanded,
                               TokVec *va_raw, TokVec *va_exp, Dis *base, int line, const char *file);
 static void expand_nodes(void *headptr, int line, const char *file);
@@ -202,6 +244,10 @@ static void expand_nodes(void *headptr, int line, const char *file){
             if(!strcmp(txt,"__FILE__")){
                 PBuf fb; pb_init(&fb); pb_ch(&fb,'"'); pb_s(&fb,file?file:""); pb_ch(&fb,'"');
                 free(node->text); node->text=pb_take(&fb); link=&node->next; continue;
+            }
+            if(!strcmp(txt,"__COUNTER__")){
+                char tmp[32]; sprintf(tmp,"%d",pp_counter++); free(node->text); node->text=xstrdup(tmp);
+                link=&node->next; continue;
             }
             Macro *m=macro_find(txt);
             if(m && !dis_has(node->dis,txt)){
@@ -290,6 +336,9 @@ static void expand_tokvec(TokVec *v, int line, const char *file){
     TokNode *n; for(n=head;n;n=n->next){ Tok t; t.text=xstrdup(n->text); t.dis=n->dis; tv_push(v,t); }
     tn_free_list(head);
 }
+
+static const char *builtin_header(const char *name);
+static int resolve_include_path(const char *inc, const char *curfile, char *out, int cap);
 
 static void expand_macro_body(TokVec *out, Macro *m, TokVec *raw, TokVec *expanded,
                               TokVec *va_raw, TokVec *va_exp, Dis *base, int line, const char *file){
@@ -433,7 +482,7 @@ static long long pe_lor(PExpr *e){ long long v=pe_land(e); for(;;){ pe_skip(e); 
 static long long pe_cond(PExpr *e){ long long c=pe_lor(e); pe_skip(e); if(e->s[e->pos]=='?'){ e->pos++; if(c){ long long a=pe_cond(e); pe_match(e,":"); int old=e->err; long long b=pe_cond(e); (void)b; e->err=old; return a; } else { int old=e->err; long long a=pe_cond(e); (void)a; e->err=old; pe_match(e,":"); return pe_cond(e); } } return c; }
 
 /* Replace defined X / defined(X), then expand macros, then evaluate. */
-static char *prepare_if_expr(const char *expr,int line,const char *file){
+static char *prepare_if_expr(const char *expr,int line,const char *file,const char *curfile){
     PBuf pre; pb_init(&pre); int i=0,n=strlen(expr);
     while(i<n){
         if(is_id0(expr[i])){
@@ -444,10 +493,41 @@ static char *prepare_if_expr(const char *expr,int line,const char *file){
                 int paren=0; if(k<n&&expr[k]=='('){paren=1;k++;while(k<n&&(expr[k]==' '||expr[k]=='\t'))k++;}
                 int a=k; while(k<n&&is_idc(expr[k])) k++;
                 char *nm=xstrndup(expr+a,k-a);
-                int val=macro_find(nm)!=NULL || !strcmp(nm,"__LINE__") || !strcmp(nm,"__FILE__");
+                int val=macro_find(nm)!=NULL || !strcmp(nm,"__LINE__") || !strcmp(nm,"__FILE__") || !strcmp(nm,"__COUNTER__") || !strcmp(nm,"__has_include") || !strcmp(nm,"__has_include_next");
                 free(nm);
                 if(paren){ while(k<n&&(expr[k]==' '||expr[k]=='\t'))k++; if(k<n&&expr[k]==')')k++; }
                 pb_ch(&pre,val?'1':'0'); i=k; free(id); continue;
+            }
+            if(!strcmp(id,"__has_include") || !strcmp(id,"__has_include_next")){
+                int k=j; while(k<n && (expr[k]==' '||expr[k]=='\t')) k++;
+                if(k<n && expr[k]=='('){
+                    int depth=1; k++; int start=k;
+                    while(k<n && depth>0){
+                        if(expr[k]=='(') depth++;
+                        else if(expr[k]==')'){ depth--; if(depth==0) break; }
+                        k++;
+                    }
+                    char *arg=xstrndup(expr+start,k-start);
+                    char *a=arg; while(*a==' '||*a=='\t') a++;
+                    int al=strlen(a); while(al>0 && (a[al-1]==' '||a[al-1]=='\t')) a[--al]=0;
+                    char *name=NULL;
+                    if(*a=='<'){
+                        char *e=strchr(a+1,'>'); if(e) name=xstrndup(a+1,e-(a+1));
+                    } else if(*a=='"'){
+                        char *e=strchr(a+1,'"'); if(e) name=xstrndup(a+1,e-(a+1));
+                    } else if(*a){
+                        PBuf ex; pb_init(&ex); expand_to_buf(a,&ex,NULL,line,file);
+                        char *x=ex.s; while(*x==' '||*x=='\t') x++;
+                        if(*x=='<'){ char *e=strchr(x+1,'>'); if(e) name=xstrndup(x+1,e-(x+1)); }
+                        else if(*x=='"'){ char *e=strchr(x+1,'"'); if(e) name=xstrndup(x+1,e-(x+1)); }
+                        free(ex.s);
+                    }
+                    int ok=0;
+                    if(name){ char path[1024]; ok=resolve_include_path(name,curfile,path,sizeof(path))!=0; free(name); }
+                    pb_ch(&pre,ok?'1':'0');
+                    if(k<n && expr[k]==')') k++;
+                    i=k; free(arg); free(id); continue;
+                }
             }
             pb_n(&pre,id,j-i); i=j; free(id); continue;
         }
@@ -456,8 +536,8 @@ static char *prepare_if_expr(const char *expr,int line,const char *file){
     PBuf ex; pb_init(&ex); expand_to_buf(pre.s,&ex,NULL,line,file);
     char *res=pb_take(&ex); free(pre.s); return res;
 }
-static long long eval_if(const char *expr,int line,const char *file){
-    char *e=prepare_if_expr(expr,line,file);
+static long long eval_if(const char *expr,int line,const char *file,const char *curfile){
+    char *e=prepare_if_expr(expr,line,file,curfile);
     PExpr pe={e,0,0}; long long v=pe_cond(&pe);
     free(e); return v;
 }
@@ -577,16 +657,28 @@ static void process_file(const char *path,FILE *out,int depth,const char *displa
     free(clean);
 }
 
-static int find_and_process_include(const char *inc, const char *curfile, FILE *out, int depth){
-    const char *bh=builtin_header(inc);
-    if(bh){ process_text(bh,out,inc,depth+1); return 1; }
+static int resolve_include_path(const char *inc, const char *curfile, char *out, int cap){
+    out[0]=0;
+    if(builtin_header(inc)) return 2;
     if(curfile && inc[0]!='<'){
-        char path[1024]; const char *slash=strrchr(curfile,'/'); const char *bs=strrchr(curfile,'\\');
+        char raw[1024]; const char *slash=strrchr(curfile,'/'); const char *bs=strrchr(curfile,'\\');
         const char *sep=slash>bs?slash:bs;
-        if(sep){ int dl=sep-curfile+1; if(dl+(int)strlen(inc)+1<(int)sizeof(path)){ memcpy(path,curfile,dl); strcpy(path+dl,inc); } else path[0]=0; }
-        else strcpy(path,inc);
-        FILE *f=fopen(path,"rb");
-        if(f){ fclose(f); process_file(path,out,depth+1,path); return 1; }
+        if(sep){ int dl=sep-curfile+1; if(dl+(int)strlen(inc)+1<(int)sizeof(raw)){ memcpy(raw,curfile,dl); strcpy(raw+dl,inc); } else raw[0]=0; }
+        else strcpy(raw,inc);
+        normalize_path(raw,out,cap);
+        FILE *f=fopen(out,"rb");
+        if(f){ fclose(f); return 1; }
+    }
+    return 0;
+}
+
+static int find_and_process_include(const char *inc, const char *curfile, FILE *out, int depth){
+    char path[1024];
+    int kind=resolve_include_path(inc,curfile,path,sizeof(path));
+    if(kind==2){ process_text(builtin_header(inc),out,inc,depth+1); return 1; }
+    if(kind==1){
+        if(once_has(path)) return 1;
+        process_file(path,out,depth+1,path); return 1;
     }
     return 0;
 }
@@ -629,14 +721,17 @@ static void process_text(const char *text, FILE *out, const char *display, int d
             q++;
             while(*q==' '||*q=='\t') q++;
             char *dn=q; while(is_idc(*q)) q++;
-            char dsave=*q; *q=0; char *dir=dn; q += dsave?1:0;
+            char dirbuf[32]; int dlen=0;
+            while(dn<q && dlen<(int)sizeof(dirbuf)-1) dirbuf[dlen++]=*dn++;
+            dirbuf[dlen]=0;
+            char *dir=dirbuf;
             char *rest=q; while(*rest==' '||*rest=='\t') rest++;
             /* trim trailing */
             int rl=strlen(rest); while(rl>0 && (rest[rl-1]=='\r'||rest[rl-1]==' '||rest[rl-1]=='\t')) rest[--rl]=0;
             if(!strcmp(dir,"if") || !strcmp(dir,"ifdef") || !strcmp(dir,"ifndef")){
                 int parent=active, cond=0;
                 if(parent){
-                    if(!strcmp(dir,"if")) cond=eval_if(rest,logical_line,display);
+                    if(!strcmp(dir,"if")) cond=eval_if(rest,logical_line,display,display);
                     else if(!strcmp(dir,"ifdef")){
                         char *r=rest; int a=0; while(r[a]&&is_idc(r[a])) a++; char *nm=xstrndup(r,a); cond=macro_find(nm)!=NULL; free(nm);
                     } else {
@@ -651,7 +746,7 @@ static void process_text(const char *text, FILE *out, const char *display, int d
                 if(sp==0){ pp_file=display; pp_line=logical_line; error("#elif 没有匹配的 #if"); }
                 Cond *c=&stack[sp-1];
                 if(c->parent_ok && !c->seen_true && !c->seen_else){
-                    int v=eval_if(rest,logical_line,display);
+                    int v=eval_if(rest,logical_line,display,display);
                     c->active=v!=0;
                     if(v) c->seen_true=1;
                 } else c->active=0;
@@ -701,7 +796,9 @@ static void process_text(const char *text, FILE *out, const char *display, int d
                 } else if(!strcmp(dir,"pragma")){
                     char *pr=rest;
                     while(*pr==' '||*pr=='\t') pr++;
-                    if(!strncmp(pr,"push_macro",10) || !strncmp(pr,"pop_macro",9)){
+                    if(!strncmp(pr,"once",4) && !is_idc(pr[4])){
+                        once_add(display);
+                    } else if(!strncmp(pr,"push_macro",10) || !strncmp(pr,"pop_macro",9)){
                         int is_push=!strncmp(pr,"push_macro",10);
                         char *q=strchr(pr,'"');
                         if(!q) q=strchr(pr,'\'');
@@ -778,6 +875,7 @@ static char *concat_strings(const char *s){
 /* Open fname, preprocess it, and return a rewound temp stream for the lexer. */
 FILE *preprocess_open(const char *fname){
     char *raw;
+    pp_counter=0;
     define_macro("__LP64__ 1", 1, "<builtin>");
     define_macro("__x86_64__ 1", 1, "<builtin>");
     define_macro("__linux__ 1", 1, "<builtin>");
@@ -797,6 +895,8 @@ FILE *preprocess_open(const char *fname){
     define_macro("__attribute__(x)", 1, "<builtin>");
     define_macro("__attribute(x)", 1, "<builtin>");
     define_macro("__extension__", 1, "<builtin>");
+    define_macro("__has_include(x) 0", 1, "<builtin>");
+    define_macro("__has_include_next(x) 0", 1, "<builtin>");
     raw=read_all(fname);
     if(!raw){ printf("cannot open SC source file"); return NULL; }
     char *clean=clean_source(raw); free(raw);
