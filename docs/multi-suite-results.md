@@ -10,21 +10,28 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，M6 预处理器与位域补充后）：
+当前基线（macos 分支，M7/M8 数组声明符补充后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 24 | 24 | 0 | 0 | 0 | 0 |
-| `c-testsuite/tests/single-exec` | 220 | 208 | 12 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 61 | 64 | 8 | 17 | 3 |
+| `tests/scc_suite` | 25 | 25 | 0 | 0 | 0 | 0 |
+| `c-testsuite/tests/single-exec` | 220 | 209 | 11 | 0 | 0 | 0 |
+| `tinycc/tests/tests2` | 150 | 63 | 60 | 8 | 19 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| **合计** | **495** | **394** | **76** | **8** | **17** | **3** |
+| **合计** | **496** | **398** | **71** | **8** | **19** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
-- c-testsuite：缺少类型区分符/浮点类型（9，`float`/`double` 未实现）、`_Generic`（1）、VLA（1）、空结构体初始化/复合字面量（1）。
-- tinycc/tests2：缺少类型区分符（19，`float`/`inline`/`_Alignas`/`_Atomic`/`typeof` 等 C11/GNU 声明）、输出不匹配（17，包含新增可编译但 ABI/输出不匹配的用例）、缺少 `]`（6，VLA/复杂数组声明）、链接失败（8，其中 6 个为缺 `main` 的负向用例或平台专用模块）、缺少标识符或常量（5，GNU 扩展/指定初始化器）、找不到头文件（`pthread.h`/`setjmp.h`/`threads.h`/`stdatomic.h` 等）。
+- c-testsuite：缺少类型区分符/浮点类型（9，`float`/`double` 未实现）、`_Generic`（1）、空结构体初始化/复合字面量（1）。
+- tinycc/tests2：缺少类型区分符（20，`float`/`inline`/`_Alignas`/`_Atomic`/`typeof` 等 C11/GNU 声明）、输出不匹配（19，包含新增可编译但 ABI/输出不匹配的用例）、链接失败（8，其中多项为缺 `main` 的负向用例或平台专用模块）、缺少标识符或常量（7，GNU 扩展/指定初始化器）、找不到头文件（`pthread.h`/`setjmp.h`/`threads.h`/`stdatomic.h` 等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
+
+本轮修复（M7/M8 数组声明符与 VLA 声明补充）：
+
+- 常量表达式求值 `ce_expression` 增加条件运算符 `?:`，数组维度支持 `1 && 1`、`1 || 1`、`1 ? 1 : 1` 等编译期折叠。
+- 数组声明符在维度不是常量表达式时解析并消费运行时长度表达式，按单元素保留局部存储（最小 VLA 声明支持，避免 `char test[argc];` 直接报缺 `]`）。
+- 新增回归：`tests/scc_suite/advanced/11_vla_declarator.c`，覆盖逻辑/条件常量数组维度和函数内 VLA 声明访问首元素。
+- 影响：c-testsuite 208→209（00207 通过），TinyCC tests2 61→63，总计 394→398；PE 构建 35/39，既有 4 项限制不变。
 
 本轮修复（M6 预处理器与标准头补充）：
 

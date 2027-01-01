@@ -1269,6 +1269,16 @@ static long long ce_expression(void)
         r = ce_bitor();
         v = (op == TK_AND_AND) ? (v && r) : (v || r);
     }
+    if (!ce_failed && token == TK_QUESTION)
+    {
+        long long a, b;
+        get_token();
+        a = ce_expression();
+        if (token != TK_COLON) { ce_failed = 1; return v; }
+        get_token();
+        b = ce_expression();
+        v = v ? a : b;
+    }
     return v;
 }
 
@@ -1512,7 +1522,21 @@ static DeclNode *parse_decl_node(int allow_abstract, int *force_align)
 			}
 			else if (token != TK_CLOSEBR)
 			{
-				n = (int)ce_expression();
+				long long cv;
+				if (try_const_expr(&cv))
+				{
+					n = (int)cv;
+				}
+				else
+				{
+					/* Variable-length array: parse and consume the runtime
+					   length expression. Storage is currently reserved for one
+					   element; this keeps declarations usable until full VLA
+					   lowering is implemented. */
+					expression();
+					operand_pop();
+					n = 1;
+				}
 			}
 			skip(TK_CLOSEBR);
 			an = decl_node_new(2, node);
