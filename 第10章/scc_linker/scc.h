@@ -124,6 +124,8 @@ enum e_TokenCode
 	KW_SIGNED,
 	KW_UNSIGNED,
 	KW_LONG,
+	KW_FLOAT,
+	KW_DOUBLE,
 	KW_GOTO,
 	KW_SWITCH,
 	KW_CASE,
@@ -302,6 +304,8 @@ enum e_TypeCode
 	T_STRUCT =  6,			// 结构体 
 	T_UNION  =  7,			// 联合体
 	T_LONG   =  8,			// 64 位整数
+	T_FLOAT  =  9,			// 单精度浮点(最小声明/存储支持)
+	T_DOUBLE = 10,			// 双精度浮点(最小声明/存储支持)
 	
 	T_BTYPE  =  0x000f,		// 基本类型掩码          
 	T_ARRAY  =  0x0010,		// 数组

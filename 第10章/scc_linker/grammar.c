@@ -790,6 +790,22 @@ int type_specifier(Type *type)
 			get_token();
 			continue;
 		}
+		if (token == KW_FLOAT)
+		{
+			base = T_FLOAT;
+			saw = 1;
+			syntax_state = SNTX_SP;
+			get_token();
+			continue;
+		}
+		if (token == KW_DOUBLE)
+		{
+			base = T_DOUBLE;
+			saw = 1;
+			syntax_state = SNTX_SP;
+			get_token();
+			continue;
+		}
 		if (token == KW_INT)
 		{
 			if (!base) base = T_INT;
@@ -849,7 +865,11 @@ int type_specifier(Type *type)
 	}
 	if (!saw)
 		return 0;
-	if (is_long)
+	if (base == T_FLOAT)
+		type->t = T_FLOAT;
+	else if (base == T_DOUBLE)
+		type->t = T_DOUBLE;
+	else if (is_long)
 		type->t = T_LONG;
 	else
 		type->t = base ? base : T_INT;
@@ -1409,6 +1429,7 @@ static int decl_token_starts_type(int t)
 	if (t == KW_CONST || t == KW_VOLATILE || t == KW_RESTRICT ||
 	    t == KW_SIGNED || t == KW_UNSIGNED || t == KW_LONG ||
 	    t == KW_INT || t == KW_SHORT || t == KW_CHAR || t == KW_VOID ||
+	    t == KW_FLOAT || t == KW_DOUBLE ||
 	    t == KW_STRUCT || t == KW_UNION || t == KW_ENUM)
 		return 1;
 	if (t >= TK_IDENT && token_is_typedef(t))
@@ -1987,6 +2008,8 @@ int is_type_specifier(int v)
 	case KW_SIGNED:
 	case KW_UNSIGNED:
 	case KW_LONG:
+	case KW_FLOAT:
+	case KW_DOUBLE:
 	case KW_TYPEDEF:
 	case KW_STATIC:
 	case KW_EXTERN:

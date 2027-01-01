@@ -415,9 +415,9 @@ static void emit_dec(int reg)
 static int type_bytes(Type *t)
 {
     int bt = t->t & T_BTYPE;
-    if (bt == T_PTR || bt == T_FUNC || bt == T_STRUCT || bt == T_UNION || bt == T_LONG)
+    if (bt == T_PTR || bt == T_FUNC || bt == T_STRUCT || bt == T_UNION || bt == T_LONG || bt == T_DOUBLE)
         return 8;
-    if (bt == T_INT)
+    if (bt == T_INT || bt == T_FLOAT)
         return 4;
     if (bt == T_SHORT)
         return 2;
@@ -994,8 +994,10 @@ void init_variable(Type *type, Section *sec, int c, int v)
             *(char *)ptr = (char)optop->value;
         } else if (bt == T_SHORT) {
             *(short *)ptr = (short)optop->value;
-        } else if (bt == T_LONG) {
+        } else if (bt == T_LONG || bt == T_DOUBLE) {
             *(long long *)ptr = (long long)optop->value;
+        } else if (bt == T_FLOAT) {
+            *(int *)ptr = optop->value;
         } else {
             if (optop->r & SC_SYM) {
                 memset(ptr, 0, 8);

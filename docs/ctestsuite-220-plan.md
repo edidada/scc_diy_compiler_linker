@@ -20,8 +20,9 @@
 - 多测试集轮次（GNU 语句表达式、`__builtin_expect` 与内建预定义宏）后：`207/220` 通过（00213、00214 通过）；`FAIL_COMPILE=13`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
 - M6 预处理器补充（无空格 `#include<...>`、`#pragma once`、`__COUNTER__`、`__has_include/__has_include_next`、`$` 标识符）与最小位域解析后：`208/220` 通过（00218 通过）；`FAIL_COMPILE=12`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
 - M7/M8 数组声明符补充（常量维度中的 `&&`/`||`/`?:` 常量折叠与最小 VLA 声明解析）后：`209/220` 通过（00207 通过）；`FAIL_COMPILE=11`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
-- 剩余 11 个编译失败分类：浮点 `float/double`（9：00113/00119/00123/00140/00174/00175/00178/00195/00204）；`_Generic`（1：00219）；空结构体初始化与复合字面量初始化器（1：00216）。
-- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 33/37 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
+- 多测试集覆盖轮（最小 `float`/`double` 类型声明与 4/8 字节存储，不含 SSE2 浮点运算）后：`214/220` 通过（00113、00119、00123、00140、00178 通过）；`FAIL_COMPILE=4`（脚本统计含链接）、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=2`（00175、00195）。
+- 剩余 6 个失败分类：实际浮点运算与 SSE ABI/`%f` 输出（4：00174 缺 `sin`、00175/00195 输出不匹配、00204 缺少左值）；`_Generic`（1：00219）；空结构体初始化与复合字面量初始化器（1：00216）。
+- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 36/40 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
 
 ## 里程碑
 
@@ -62,7 +63,7 @@
 - 验收：整数类型与无符号语义用例通过。
 
 ### M10 浮点与可变参数
-- [ ] `float`/`double` 内存布局与 SSE2 运算、比较、转换。
+- [ ] `float`/`double` 内存布局与 SSE2 运算、比较、转换（部分完成：`float`/`double` 声明、4/8 字节存储、`sizeof`、全局/局部/结构体成员初始化已支持，仍按整数语义运算）。
 - [ ] System V AMD64 浮点参数/返回值寄存器（xmm0-xmm7）与 `al` 向量寄存器个数。
 - [ ] `%f/%g/%e` 等 `printf` 可变参数浮点传递。
 - [ ] `math.h` 相关 libc 符号绑定。

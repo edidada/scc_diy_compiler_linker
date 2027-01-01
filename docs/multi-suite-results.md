@@ -10,23 +10,30 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，M7/M8 数组声明符补充后）：
+当前基线（macos 分支，多测试集覆盖轮：最小 `float`/`double` 类型声明与存储支持后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 25 | 25 | 0 | 0 | 0 | 0 |
-| `c-testsuite/tests/single-exec` | 220 | 209 | 11 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 63 | 60 | 8 | 19 | 3 |
+| `tests/scc_suite` | 26 | 26 | 0 | 0 | 0 | 0 |
+| `c-testsuite/tests/single-exec` | 220 | 214 | 3 | 1 | 2 | 0 |
+| `tinycc/tests/tests2` | 150 | 65 | 48 | 9 | 28 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| **合计** | **496** | **398** | **71** | **8** | **19** | **3** |
+| **合计** | **497** | **406** | **51** | **10** | **30** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
-- c-testsuite：缺少类型区分符/浮点类型（9，`float`/`double` 未实现）、`_Generic`（1）、空结构体初始化/复合字面量（1）。
-- tinycc/tests2：缺少类型区分符（20，`float`/`inline`/`_Alignas`/`_Atomic`/`typeof` 等 C11/GNU 声明）、输出不匹配（19，包含新增可编译但 ABI/输出不匹配的用例）、链接失败（8，其中多项为缺 `main` 的负向用例或平台专用模块）、缺少标识符或常量（7，GNU 扩展/指定初始化器）、找不到头文件（`pthread.h`/`setjmp.h`/`threads.h`/`stdatomic.h` 等）。
+- c-testsuite：`_Generic`（1：00219）、空结构体初始化/复合字面量初始化器（1：00216）；浮点用例已能通过声明/链接阶段，剩余为实际浮点运算/SSE ABI 与 `%f` 输出（00174 链接缺 `sin`、00175/00195 输出不匹配、00204 缺少左值）。
+- tinycc/tests2：输出不匹配（28，包含新增可编译但 ABI/输出或未实现浮点运算的用例）、缺少类型区分符（9：`inline`/`_Alignas`/`_Atomic`/`typeof` 等 C11/GNU 声明）、缺少标识符或常量（8，GNU 扩展/指定初始化器）、链接失败（9，其中多项为缺 `main` 的负向用例或平台专用模块）、找不到头文件（`pthread.h`/`setjmp.h`/`stdatomic.h` 等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
 
-本轮修复（M7/M8 数组声明符与 VLA 声明补充）：
+本轮修复（多测试集覆盖：最小 `float`/`double` 类型声明与存储）：
+
+- 词法与语法新增 `float`/`double` 类型区分符（含 `long double` 归入 8 字节 `double` 存储），`is_type_specifier` 与声明起始判断同步支持。
+- 类型系统与后端补充最小尺寸/存储：`float` 4 字节、`double` 8 字节，局部/全局初始化与结构体成员可正常分配和读写；尚未实现 SSE2 浮点运算、xmm 参数/返回 ABI 与 `%f` 可变参数传递（这些仍归 M10）。
+- 新增回归 `tests/scc_suite/advanced/12_float_double_types.c`，覆盖 `sizeof(float/double)`、全局/局部初始化、结构体浮点成员与整数常量比较。
+- 影响：c-testsuite 209→214（00113、00119、00123、00140、00178 通过），TinyCC tests2 63→65（27_sizeof、111_conversion 通过），总计 398→406（用例数 496→497）；PE `run_scc_suite.sh` 36/40，既有 4 项 PE 限制不变。
+
+此前修复（M7/M8 数组声明符与 VLA 声明补充）：
 
 - 常量表达式求值 `ce_expression` 增加条件运算符 `?:`，数组维度支持 `1 && 1`、`1 || 1`、`1 ? 1 : 1` 等编译期折叠。
 - 数组声明符在维度不是常量表达式时解析并消费运行时长度表达式，按单元素保留局部存储（最小 VLA 声明支持，避免 `char test[argc];` 直接报缺 `]`）。

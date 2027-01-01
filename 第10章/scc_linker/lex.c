@@ -392,6 +392,8 @@ void init_lex()
 	{KW_SIGNED,	NULL,		"signed",	NULL,	NULL},
 	{KW_UNSIGNED,	NULL,		"unsigned",	NULL,	NULL},
 	{KW_LONG,	NULL,		"long",	NULL,	NULL},
+	{KW_FLOAT,	NULL,		"float",	NULL,	NULL},
+	{KW_DOUBLE,	NULL,		"double",	NULL,	NULL},
 	{KW_GOTO,	NULL,		"goto",	NULL,	NULL},
 	{KW_SWITCH,	NULL,		"switch",	NULL,	NULL},
 	{KW_CASE,	NULL,		"case",	NULL,	NULL},

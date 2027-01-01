@@ -162,6 +162,12 @@ int type_size(Type *t, int *a)
     case T_LONG:
         *a = 8;
         return 8;
+    case T_FLOAT:
+        *a = 4;
+        return 4;
+    case T_DOUBLE:
+        *a = 8;
+        return 8;
 	case T_PTR:
         if (t->t & T_ARRAY)
 	{

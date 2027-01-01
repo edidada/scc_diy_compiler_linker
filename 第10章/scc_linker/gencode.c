@@ -915,6 +915,12 @@ void init_variable(Type *type, Section *sec, int c, int v)
 		case T_SHORT:
 			*(short *)ptr = optop->value; // 适用于short g_ss = 1234;	printf("g_ss=%d\n",g_ss);
             break;    
+		case T_FLOAT:
+			*(int *)ptr = optop->value;
+			break;
+		case T_DOUBLE:
+			*(long long *)ptr = (long long)optop->value;
+			break;
         default:
             if (optop->r & SC_SYM) 
 			{
