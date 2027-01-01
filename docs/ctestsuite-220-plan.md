@@ -16,8 +16,9 @@
 - 复合字面量支持后：`200/220` 通过（00149、00150 通过）；`FAIL_COMPILE=20`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
 - 预处理器 token 级宏展开重写后：`202/220` 通过（00201、00202 通过）；`FAIL_COMPILE=18`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
 - 预处理器 M6 补充（GNU `__attribute__` 兼容展开与命名可变参数宏）后：`203/220` 通过（00210 通过）；`FAIL_COMPILE=17`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
-- 剩余 17 个编译失败分类：浮点 `float/double`（9：00113/00119/00123/00140/00174/00175/00178/00195/00204）；GNU 扩展 语句表达式/`_Generic`（3：00213/00214/00219）；VLA（1：00207）；抽象函数声明（1：00209）；空结构体初始化与复合字面量初始化器（1：00216）；枚举位域（1：00218）；整数提升/移位表达式临时槽耗尽（1：00200）。
-- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 31/35 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
+- M7/M8 声明符与临时槽补充后：`205/220` 通过（00209、00200 通过）；`FAIL_COMPILE=15`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
+- 剩余 15 个编译失败分类：浮点 `float/double`（9：00113/00119/00123/00140/00174/00175/00178/00195/00204）；GNU 扩展 语句表达式/`_Generic`（3：00213/00214/00219）；VLA（1：00207）；空结构体初始化与复合字面量初始化器（1：00216）；枚举位域（1：00218）。
+- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 32/36 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
 
 ## 里程碑
 
@@ -34,6 +35,8 @@
 - [x] `typedef`、`enum`、`union`、匿名结构体/联合体。
 - [x] `extern`/`static`、重复声明与暂定定义、`void` 原型。
 - [x] 函数指针与复杂声明符（数组指针、函数返回指针、数组形参退化）。
+- [x] 抽象函数参数声明符（如 `int f(int (int x), int)`、`int f(int (), int)`）及嵌套抽象声明符解析（00209）。
+- [x] ELF 后端临时槽随操作数弹栈释放，修复函数内大量表达式耗尽 256 个临时槽的问题（00200）。
 - [x] 全局/局部初始化器：标量、数组、聚合、嵌套、字符串拼接、数组长度推导。
 - [x] 复合字面量 `(type){...}`：支持全局静态初始化与函数内局部自动存储，00149/00150 通过。
 - [x] `sizeof(expr)`、`sizeof(type)`、`sizeof` 数组退化规则。

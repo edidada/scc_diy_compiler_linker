@@ -10,15 +10,15 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（提交 c05908e + 本轮 M6 预处理补充）：
+当前基线（macos 分支，M7/M8 声明符与临时槽补充后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 21 | 21 | 0 | 0 | 0 | 0 |
-| `c-testsuite/tests/single-exec` | 220 | 203 | 17 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 53 | 77 | 7 | 13 | 3 |
+| `tests/scc_suite` | 22 | 22 | 0 | 0 | 0 | 0 |
+| `c-testsuite/tests/single-exec` | 220 | 205 | 15 | 0 | 0 | 0 |
+| `tinycc/tests/tests2` | 150 | 55 | 75 | 7 | 13 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| **合计** | **492** | **378** | **94** | **7** | **13** | **3** |
+| **合计** | **493** | **383** | **90** | **7** | **13** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
@@ -26,7 +26,13 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 - tinycc/tests2：缺少类型区分符（21，`inline`/`_Alignas`/`_Atomic`/`typeof` 等 C11/GNU 声明）、输出不匹配（13）、缺少标识符或常量（7）、缺少 `]`（5，VLA/复杂数组声明）、缺少 `,`（5，位域/复杂声明）、链接失败（7）。
 - wacc：全部 101 个 valid 用例通过，无失败。
 
-本轮修复：
+本轮修复（M7/M8 声明符与临时槽）：
+
+- 解析抽象函数参数声明符：当 `(` 后紧跟 `)` 或类型说明符起始 token 时，将其作为函数参数列表后缀而不是分组声明符，支持 `int (int x)`、`int ()`、`int (int())` 等写法（00209 通过）。
+- 修复 ELF 后端临时槽泄漏：`operand_pop` 与 `operand_assign` 在 ELF 目标下同样释放 `Operand.slot`，函数内大量表达式不再耗尽 256 个临时槽（00200 通过，TinyCC +2）。
+- 新增回归：`tests/scc_suite/advanced/08_ctypes_declarators_slots.c`，覆盖抽象函数参数声明符、函数指针调用和 00200 同款宏展开临时槽压力。
+
+此前修复：
 
 - M6 预处理补充：命名可变参数宏（`args...`）不再把可变参数名计入固定形参，`#`/`##`/展开均绑定全部可变实参；内置函数宏剥离 GNU `__attribute__((...))`，使 00210 与 TinyCC 82_attribs_position 可编译通过。
 - 新增回归：`tests/scc_suite/advanced/07_preprocessor_m6_ext.c` 覆盖属性位置、类型转换中的属性、命名可变参数宏求和/字符串化/`##` 拼接。

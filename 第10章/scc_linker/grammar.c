@@ -1364,6 +1364,28 @@ static void parse_param_list(Symbol **out_params, int *fc)
 	*out_params = first;
 }
 
+static int decl_token_starts_type(int t)
+{
+	if (t == KW_CONST || t == KW_VOLATILE || t == KW_RESTRICT ||
+	    t == KW_SIGNED || t == KW_UNSIGNED || t == KW_LONG ||
+	    t == KW_INT || t == KW_SHORT || t == KW_CHAR || t == KW_VOID ||
+	    t == KW_STRUCT || t == KW_UNION || t == KW_ENUM)
+		return 1;
+	if (t >= TK_IDENT && token_is_typedef(t))
+		return 1;
+	return 0;
+}
+
+static int decl_peek_next_token(void)
+{
+	int nxt;
+	tok_capture_begin();
+	get_token();
+	nxt = token;
+	tok_capture_rewind();
+	return nxt;
+}
+
 static DeclNode *parse_decl_node(int allow_abstract, int *force_align)
 {
 	DeclNode *node;
@@ -1415,7 +1437,9 @@ static DeclNode *parse_decl_node(int allow_abstract, int *force_align)
 		break;
 	}
 
-	if (token == TK_OPENPA)
+	if (token == TK_OPENPA &&
+	    !(allow_abstract && (decl_peek_next_token() == TK_CLOSEPA ||
+	                         decl_token_starts_type(decl_peek_next_token()))))
 	{
 		get_token();
 		node = parse_decl_node(1, force_align);

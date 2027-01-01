@@ -27,7 +27,7 @@ void operand_push(Type *type, int r, long long value)
  **********************************************************/
 void operand_pop()
 {
-#ifdef SCC_TARGET_MACHO
+#if defined(SCC_TARGET_MACHO) || defined(SCC_TARGET_ELF)
     macho_release_operand_slot(optop);
 #endif
 	optop--;
@@ -62,6 +62,9 @@ void check_lvalue()
  **********************************************************/
 void operand_assign(Operand *opd, int t, int r, long long value)
 {
+#if defined(SCC_TARGET_MACHO) || defined(SCC_TARGET_ELF)
+    macho_release_operand_slot(opd);
+#endif
 	opd->type.t = t;
 	opd->r = r;
 	opd->value = value;	
