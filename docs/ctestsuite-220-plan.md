@@ -1,0 +1,64 @@
+# c-testsuite single-exec 220/220 目标与里程碑
+
+目标：让自研的 `scc` 在 macOS 上通过 `c-testsuite` 的 `tests/single-exec` 全部 220 个用例（编译成功、运行退出码为 0、stdout 与 `.expected` 完全一致）。
+
+约束：
+- 不调用 clang/cc/gcc 作为 C 编译器后端；C 前端、预处理、x86_64 代码生成与 Mach-O 输出均由本仓库实现。
+- `macos` 分支为唯一开发分支；Windows 构建不能回归。
+- 用 `scripts/run_c_testsuite.py --strict ./build_local/scc /tmp/c-testsuite /tmp/scc_ctests_work` 作为最终门禁。
+
+## 当前基线
+
+- 提交 `0259f1a` 时：`29/220` 通过；`FAIL_PREPROCESSOR=89`、`FAIL_COMPILE=102`、运行时失败 `0`。
+- 当前工作：补充 `while/do`、`void` 形参表、`//` 行注释、位运算/移位/逻辑运算、`!`/`~`、复合赋值、`++/--` 后为 `43/220` 通过。
+- 剩余失败全部是能力缺口，不是 Mach-O 文件格式或运行时崩溃问题：
+  - 预处理器/宏/条件编译/内置头文件；
+  - 完整声明符与类型系统；
+  - 浮点与 64 位整数/无符号整数；
+  - 完整初始化器、`switch/goto`、函数指针等 C 语言特性。
+
+## 里程碑
+
+### M6 预处理器与标准头
+- [ ] `#include` 搜索路径与内置最小头文件：`stdio.h`、`stdlib.h`、`string.h`、`stdint.h`、`stdarg.h`、`math.h`、`wchar.h`。
+- [ ] 对象宏、函数宏、可变参数宏、`#`/`##`、递归抑制与 `#undef`。
+- [ ] `#if/#ifdef/#ifndef/#elif/#else/#endif`、`defined`、常量表达式与 `#error/#line/#pragma`。
+- [ ] 预定义宏 `__LINE__`/`__FILE__` 等。
+- 验收：96 个 `needs-cpp` 用例不再因预处理阶段失败。
+
+### M7 声明符与类型系统
+- [ ] `typedef`、`enum`、`union`、匿名结构体/联合体。
+- [ ] `extern`/`static`、重复声明与暂定定义、`void` 原型。
+- [ ] 函数指针与复杂声明符（数组指针、函数返回指针、数组形参退化）。
+- [ ] 全局/局部初始化器：标量、数组、聚合、嵌套、字符串拼接、数组长度推导、复合字面量。
+- [ ] `sizeof(expr)`、`sizeof(type)`、`sizeof` 数组退化规则。
+- 验收：当前 `FAIL_COMPILE` 中声明/类型类用例全部消除。
+
+### M8 控制流与运算符补全
+- [ ] `switch/case/default`、`goto/label`。
+- [ ] 严格短路 `&&/||`、条件运算符 `?:`、逗号表达式完整语义。
+- [ ] 强制类型转换、指针与整数互转、字符转义/宽字符前缀。
+- [ ] 指针算术、复合赋值和自增自减对指针步长的完整语义。
+- 验收：对照 `single-exec` 中的控制流/运算符用例逐项通过。
+
+### M9 数据模型与 64 位整数
+- [ ] `long`、`long long`、`unsigned` 类型组合与正确宽度/对齐。
+- [ ] 有符号/无符号转换、整数提升、64 位除法/取余、右移语义。
+- [ ] char 默认有符号性、`sizeof` 与 ABI 对齐校验。
+- 验收：整数类型与无符号语义用例通过。
+
+### M10 浮点与可变参数
+- [ ] `float`/`double` 内存布局与 SSE2 运算、比较、转换。
+- [ ] System V AMD64 浮点参数/返回值寄存器（xmm0-xmm7）与 `al` 向量寄存器个数。
+- [ ] `%f/%g/%e` 等 `printf` 可变参数浮点传递。
+- [ ] `math.h` 相关 libc 符号绑定。
+- 验收：浮点相关用例通过。
+
+### M11 220/220 门禁
+- [ ] `scripts/run_c_testsuite.py --strict` 返回 0。
+- [ ] macOS GitHub Actions 增加阻塞式 c-testsuite 任务。
+- [ ] Windows/macOS 既有回归全部通过。
+
+## 实施顺序说明
+
+220/220 不是单点修复，需要先补 M6/M7 的基础设施（预处理、声明符与初始化器），再补 M8/M9/M10。每个里程碑完成后提交一次并更新上方通过数；在该里程碑未完成前，不把 `--strict` 接入阻塞式 CI。

@@ -65,6 +65,26 @@ enum e_TokenCode
     TK_SEMICOLON,	// ; 分号    
     TK_COMMA,		// , 逗号
 	TK_ELLIPSIS,	// ... 省略号
+	TK_OR,			// | 按位或
+	TK_XOR,			// ^ 按位异或
+	TK_SHL,			// << 左移
+	TK_SHR,			// >> 右移
+	TK_NOT,			// ! 逻辑非
+	TK_TILDE,		// ~ 按位取反
+	TK_AND_AND,		// && 逻辑与
+	TK_OR_OR,		// || 逻辑或
+	TK_INC,			// ++ 自增
+	TK_DEC,			// -- 自减
+	TK_ADDEQ,		// +=
+	TK_SUBEQ,		// -=
+	TK_MULEQ,		// *=
+	TK_DIVEQ,		// /=
+	TK_MODEQ,		// %=
+	TK_ANDEQ,		// &=
+	TK_OREQ,		// |=
+	TK_XOREQ,		// ^=
+	TK_SHLEQ,		// <<=
+	TK_SHREQ,		// >>=
 	TK_EOF,			// 文件结束符
 
     /* 常量 */
@@ -81,6 +101,8 @@ enum e_TokenCode
 	KW_IF,			// if关键字
 	KW_ELSE,		// else关键字
 	KW_FOR,			// for关键字
+	KW_WHILE,		// while关键字
+	KW_DO,			// do关键字
 	KW_CONTINUE,	// continue关键字
     KW_BREAK,		// break关键字   
     KW_RETURN,		// return关键字
@@ -279,12 +301,20 @@ int is_type_specifier(int v);
 void statement(int *bsym, int *csym);
 void expression_statement();
 void for_statement(int *bsym, int *csym);
+void while_statement(int *bsym, int *csym);
+void do_statement(int *bsym, int *csym);
 void break_statement(int *bsym);
 void continue_statement(int *csym);
 void if_statement(int *bsym, int *csym);
 void return_statement();
 void assignment_expression();
 void expression();
+void logical_or_expression();
+void logical_and_expression();
+void bitwise_or_expression();
+void bitwise_xor_expression();
+void bitwise_and_expression();
+void shift_expression();
 void equality_expression();
 void relational_expression();
 void additive_expression();
@@ -454,6 +484,8 @@ void operand_swap();
 void operand_assign(Operand *opd, int t, int r, int v);
 void macho_release_operand_slot(Operand *opd);
 void macho_capture_operand(Operand *opd);
+void gen_push_lvalue_value(void);
+void gen_incdec_lvalue(int delta, int is_post);
 void cancel_lvalue();
 void indirection();
 /*******************************oprand.h end****************************/

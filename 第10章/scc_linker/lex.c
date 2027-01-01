@@ -300,6 +300,26 @@ void init_lex()
 	{TK_SEMICOLON,	NULL,	  ";",	NULL,	NULL},
 	{TK_COMMA,		NULL,	  ",",	NULL,	NULL},
 	{TK_ELLIPSIS,	NULL,	"...",	NULL,	NULL},
+	{TK_OR,		NULL,	"|",	NULL,	NULL},
+	{TK_XOR,		NULL,	"^",	NULL,	NULL},
+	{TK_SHL,		NULL,	"<<",	NULL,	NULL},
+	{TK_SHR,		NULL,	">>",	NULL,	NULL},
+	{TK_NOT,		NULL,	"!",	NULL,	NULL},
+	{TK_TILDE,	NULL,	"~",	NULL,	NULL},
+	{TK_AND_AND,	NULL,	"&&",	NULL,	NULL},
+	{TK_OR_OR,	NULL,	"||",	NULL,	NULL},
+	{TK_INC,		NULL,	"++",	NULL,	NULL},
+	{TK_DEC,		NULL,	"--",	NULL,	NULL},
+	{TK_ADDEQ,	NULL,	"+=",	NULL,	NULL},
+	{TK_SUBEQ,	NULL,	"-=",	NULL,	NULL},
+	{TK_MULEQ,	NULL,	"*=",	NULL,	NULL},
+	{TK_DIVEQ,	NULL,	"/=",	NULL,	NULL},
+	{TK_MODEQ,	NULL,	"%=",	NULL,	NULL},
+	{TK_ANDEQ,	NULL,	"&=",	NULL,	NULL},
+	{TK_OREQ,	NULL,	"|=",	NULL,	NULL},
+	{TK_XOREQ,	NULL,	"^=",	NULL,	NULL},
+	{TK_SHLEQ,	NULL,	"<<=",	NULL,	NULL},
+	{TK_SHREQ,	NULL,	">>=",	NULL,	NULL},
 	{TK_EOF,		NULL,	 "End_Of_File",	NULL,	NULL},
                      	     	     
 	{TK_CINT,		NULL,	 	"整型常量",	NULL,	NULL},        
@@ -315,6 +335,8 @@ void init_lex()
 	{KW_IF,			NULL,		"if"	,	NULL,	NULL},  
 	{KW_ELSE,		NULL,		"else",	NULL,	NULL},  
 	{KW_FOR,		NULL,		"for",	NULL,	NULL},  
+	{KW_WHILE,	NULL,		"while",	NULL,	NULL},
+	{KW_DO,		NULL,		"do",	NULL,	NULL},
 	{KW_CONTINUE,	NULL,		"continue",	NULL,	NULL},
 	{KW_BREAK,		NULL,		"break",	NULL,	NULL},    
 	{KW_RETURN,		NULL,		"return",	NULL,	NULL},
@@ -368,6 +390,16 @@ void preprocess()
 			if(ch == '*')
 			{
 				parse_comment();
+			}
+			else if(ch == '/')
+			{
+				while(ch != '\n' && ch != EOF)
+					getch();
+				if(ch == '\n')
+				{
+					line_num++;
+					getch();
+				}
 			}
 			else
 			{
@@ -459,16 +491,19 @@ void get_token()
 		    token = TK_POINTSTO;
 			getch();
 		}
-		else
-			token = TK_MINUS;
+		else if(ch == '-') { token = TK_DEC; getch(); }
+		else if(ch == '=') { token = TK_SUBEQ; getch(); }
+		else token = TK_MINUS;
 		break;
 	case '/':
-		token = TK_DIVIDE;
 		getch();
+		if(ch == '=') { token = TK_DIVEQ; getch(); }
+		else { token = TK_DIVIDE; }
 		break;
 	case '%':
-		token = TK_MOD;
 		getch();
+		if(ch == '=') { token = TK_MODEQ; getch(); }
+		else token = TK_MOD;
 		break;
 	case '=':
 		getch();
@@ -482,13 +517,16 @@ void get_token()
 		break;
 	case '!':
 		getch();
-		if(ch == '=')
-		{
-			token = TK_NEQ;
-			getch();
-		}
-		else
-			error("暂不支持'!'(非操作符)");
+		if(ch == '=') { token = TK_NEQ; getch(); }
+		else token = TK_NOT;
+		break;
+	case '~':
+		token = TK_TILDE; getch();
+		break;
+	case '^':
+		getch();
+		if(ch == '=') { token = TK_XOREQ; getch(); }
+		else token = TK_XOR;
 		break;
 	case '<':
 		getch();
@@ -496,6 +534,12 @@ void get_token()
 		{
 			token = TK_LEQ;
 			getch();
+		}
+		else if(ch == '<')
+		{
+			getch();
+			if(ch == '=') { token = TK_SHLEQ; getch(); }
+			else token = TK_SHL;
 		}
 		else
 			token = TK_LT;
@@ -506,6 +550,12 @@ void get_token()
 		{
 			token = TK_GEQ;
 			getch();
+		}
+		else if(ch == '>')
+		{
+			getch();
+			if(ch == '=') { token = TK_SHREQ; getch(); }
+			else token = TK_SHR;
 		}
 		else
 			token = TK_GT;
@@ -527,8 +577,16 @@ void get_token()
 		}		
 		break;
 	case '&':
-		token = TK_AND;
 		getch();
+		if(ch == '&') { token = TK_AND_AND; getch(); }
+		else if(ch == '=') { token = TK_ANDEQ; getch(); }
+		else token = TK_AND;
+		break;
+	case '|':
+		getch();
+		if(ch == '|') { token = TK_OR_OR; getch(); }
+		else if(ch == '=') { token = TK_OREQ; getch(); }
+		else token = TK_OR;
 		break;
 	case ';':
 		token = TK_SEMICOLON;
@@ -563,8 +621,9 @@ void get_token()
 		getch();
 		break;
 	case '*':
-		token = TK_STAR;
 		getch();
+		if(ch == '=') { token = TK_MULEQ; getch(); }
+		else token = TK_STAR;
 		break;
     case '\'':
 		parse_string(ch);

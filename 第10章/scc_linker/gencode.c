@@ -1025,3 +1025,16 @@ Section *allocate_storage(Type *type, int r, int has_init, int v, int *addr)
 
 
 
+
+/* macOS Mach-O backend extensions fallback for the legacy x86 PE backend. */
+void gen_push_lvalue_value(void)
+{
+    error("当前 PE 后端暂不支持复合赋值");
+}
+
+void gen_incdec_lvalue(int delta, int is_post)
+{
+    (void)delta;
+    (void)is_post;
+    error("当前 PE 后端暂不支持自增自减");
+}

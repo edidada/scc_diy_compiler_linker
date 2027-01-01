@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Run the external c-testsuite single-exec corpus against an SCC binary.
 
-Usage: scripts/run_c_testsuite.py <scc> <c-testsuite-dir> [work-dir]
+Usage: scripts/run_c_testsuite.py [--strict] <scc> <c-testsuite-dir> [work-dir]
 
 SCC's lexer requires CRLF line endings, so each source is copied with line
 endings normalized. Results are grouped into PASS, FAIL_PREPROCESSOR,
@@ -16,12 +16,17 @@ from pathlib import Path
 
 
 def main():
-    if len(sys.argv) < 3:
+    args = sys.argv[1:]
+    strict = False
+    if args and args[0] == "--strict":
+        strict = True
+        args = args[1:]
+    if len(args) < 2:
         print(__doc__)
         return 2
-    scc = str(Path(sys.argv[1]).resolve())
-    suite = Path(sys.argv[2]).resolve() / "tests" / "single-exec"
-    work = Path(sys.argv[3] if len(sys.argv) > 3 else "/tmp/scc_ctests_work").resolve()
+    scc = str(Path(args[0]).resolve())
+    suite = Path(args[1]).resolve() / "tests" / "single-exec"
+    work = Path(args[2] if len(args) > 2 else "/tmp/scc_ctests_work").resolve()
     if not suite.is_dir():
         print(f"single-exec suite not found: {suite}", file=sys.stderr)
         return 2
@@ -86,6 +91,9 @@ def main():
             if r["status"] == status:
                 print(f"{status} {r['name']}: {r['detail']}")
     (work / "results.json").write_text(json.dumps(results, ensure_ascii=False, indent=1))
+    if strict and counts["PASS"] != len(tests):
+        print(f"STRICT GATE FAILED: {counts['PASS']}/{len(tests)} passed")
+        return 1
     return 0
 
 

@@ -385,6 +385,18 @@ static void emit_setcc_rax(int cc)
     emit_byte(0xC0); /* movzx eax, al */
 }
 
+static void emit_setcc_reg(int cc, int reg)
+{
+    emit_rex(0, 0, 0, reg);
+    emit_byte(0x0F);
+    emit_byte((unsigned char)cc);
+    emit_modrm_reg(0, reg);
+    emit_rex(0, reg, 0, reg);
+    emit_byte(0x0F);
+    emit_byte(0xB6);
+    emit_modrm_reg(reg, reg);
+}
+
 static void emit_inc(int reg)
 {
     emit_rex(1, 0, 0, reg);
@@ -592,6 +604,49 @@ static void gen_opi(int op)
         if (op == TK_MOD)
             emit_mov_rr(R_AX, R_DX);
         break;
+    case TK_AND:
+        emit_rex(1, R_CX, 0, R_AX);
+        emit_byte(0x21);
+        emit_modrm_reg(R_CX, R_AX);
+        break;
+    case TK_OR:
+        emit_rex(1, R_CX, 0, R_AX);
+        emit_byte(0x09);
+        emit_modrm_reg(R_CX, R_AX);
+        break;
+    case TK_XOR:
+        emit_rex(1, R_CX, 0, R_AX);
+        emit_byte(0x31);
+        emit_modrm_reg(R_CX, R_AX);
+        break;
+    case TK_SHL:
+        emit_rex(1, 0, 0, R_AX);
+        emit_byte(0xD3);
+        emit_byte(0xE0);
+        break;
+    case TK_SHR:
+        emit_rex(1, 0, 0, R_AX);
+        emit_byte(0xD3);
+        emit_byte(0xE8);
+        break;
+    case TK_AND_AND:
+        emit_test_rr(R_AX);
+        emit_setcc_rax(0x95);
+        emit_test_rr(R_CX);
+        emit_setcc_reg(0x95, R_DX);
+        emit_rex(1, R_DX, 0, R_AX);
+        emit_byte(0x21);
+        emit_modrm_reg(R_DX, R_AX);
+        break;
+    case TK_OR_OR:
+        emit_test_rr(R_AX);
+        emit_setcc_rax(0x95);
+        emit_test_rr(R_CX);
+        emit_setcc_reg(0x95, R_DX);
+        emit_rex(1, R_DX, 0, R_AX);
+        emit_byte(0x09);
+        emit_modrm_reg(R_DX, R_AX);
+        break;
     case TK_EQ:  cc = 0x94; break; /* sete */
     case TK_NEQ: cc = 0x95; break; /* setne */
     case TK_LT:  cc = 0x9C; break; /* setl */
@@ -660,6 +715,45 @@ int load_1(int rc, Operand *opd)
     emit_store_slot(opd->slot, R_AX);
     opd->r = SC_TEMP;
     return R_AX;
+}
+
+
+void gen_push_lvalue_value(void)
+{
+    Operand src = *optop;
+    int slot = alloc_temp_slot();
+    emit_get_value_to_reg(&src, R_AX);
+    emit_store_slot(slot, R_AX);
+    operand_push(&src.type, SC_TEMP, 0);
+    optop->slot = slot;
+}
+
+void gen_incdec_lvalue(int delta, int is_post)
+{
+    Operand *opd = optop;
+    Type type = opd->type;
+    int step = delta;
+    if ((type.t & T_BTYPE) == T_PTR)
+        step = delta * pointed_size(&type);
+    emit_get_value_to_reg(opd, R_AX);
+    if (is_post)
+    {
+        int old_slot = alloc_temp_slot();
+        emit_store_slot(old_slot, R_AX);
+        opd->slot = old_slot;
+    }
+    emit_mov_imm64(R_CX, (unsigned long long)(long long)step);
+    emit_add_rr(R_AX, R_CX);
+    emit_get_addr_to_reg(opd, R_10);
+    emit_store_to_addr(R_10, R_AX, &type);
+    if (!is_post)
+    {
+        int slot = alloc_temp_slot();
+        emit_store_slot(slot, R_AX);
+        opd->slot = slot;
+    }
+    opd->r = SC_TEMP;
+    opd->sym = NULL;
 }
 
 void store0_1(void)

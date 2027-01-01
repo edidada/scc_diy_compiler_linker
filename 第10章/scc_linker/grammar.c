@@ -496,6 +496,8 @@ void parameter_type_list(Type *type,int func_call)
 		{
 			error("无效类型标识符");
 		}
+		if ((pt.t & T_BTYPE) == T_VOID && token == TK_CLOSEPA)
+			break;
 		declarator(&pt, &n,NULL);
 		s = sym_push(n | SC_PARAMS, &pt, 0, 0);
 		*plast = s;
@@ -600,6 +602,12 @@ void statement(int *bsym, int *csym)
 		break;
 	case KW_FOR:
 		for_statement(bsym,csym);
+		break;
+	case KW_WHILE:
+		while_statement(bsym,csym);
+		break;
+	case KW_DO:
+		do_statement(bsym,csym);
 		break;
 	default:
 		expression_statement();
@@ -713,6 +721,55 @@ void for_statement(int *bsym, int *csym)
 	backpatch(b, c);
 }
 
+
+void while_statement(int *bsym, int *csym)
+{
+	int a, b, c;
+	syntax_state = SNTX_SP;
+	get_token();
+	skip(TK_OPENPA);
+	c = ind;
+	expression();
+	syntax_state = SNTX_LF_HT;
+	skip(TK_CLOSEPA);
+	a = gen_jcc(0);
+	b = 0;
+	statement(&a, &b);
+	gen_jmpbackword(c);
+	backpatch(a, ind);
+	backpatch(b, c);
+	(void)bsym;
+	(void)csym;
+}
+
+void do_statement(int *bsym, int *csym)
+{
+	int brk = 0, cont = 0;
+	int c, cond, exitj;
+	int saved;
+	syntax_state = SNTX_SP;
+	get_token();
+	c = ind;
+	statement(&brk, &cont);
+	backpatch(cont, ind);
+	cond = ind;
+	syntax_state = SNTX_SP;
+	skip(KW_WHILE);
+	skip(TK_OPENPA);
+	expression();
+	syntax_state = SNTX_LF_HT;
+	skip(TK_CLOSEPA);
+	skip(TK_SEMICOLON);
+	exitj = gen_jcc(0);
+	gen_jmpbackword(c);
+	backpatch(exitj, ind);
+	backpatch(brk, ind);
+	(void)cond;
+	(void)saved;
+	(void)bsym;
+	(void)csym;
+}
+
 /***********************************************************
  * 功能:	解析continue语句
  * csym:	continue跳转位置
@@ -814,12 +871,36 @@ void expression()
 //这里有左递归，可以提取公因子
 void assignment_expression()
 {
-    equality_expression();
+    int base_op = 0;
+    logical_or_expression();
+    switch (token)
+    {
+    case TK_ADDEQ: base_op = TK_PLUS; break;
+    case TK_SUBEQ: base_op = TK_MINUS; break;
+    case TK_MULEQ: base_op = TK_STAR; break;
+    case TK_DIVEQ: base_op = TK_DIVIDE; break;
+    case TK_MODEQ: base_op = TK_MOD; break;
+    case TK_ANDEQ: base_op = TK_AND; break;
+    case TK_OREQ:  base_op = TK_OR; break;
+    case TK_XOREQ: base_op = TK_XOR; break;
+    case TK_SHLEQ: base_op = TK_SHL; break;
+    case TK_SHREQ: base_op = TK_SHR; break;
+    default: break;
+    }
     if (token == TK_ASSIGN) 
 	{
         check_lvalue();
         get_token();
         assignment_expression();
+        store0_1();
+    }
+    else if (base_op)
+    {
+        check_lvalue();
+        gen_push_lvalue_value();
+        get_token();
+        assignment_expression();
+        gen_op(base_op);
         store0_1();
     }
 }
@@ -831,8 +912,74 @@ void assignment_expression()
  *		{<TK_EQ> <relational_expression>
  *		|<TK_NEQ><relational_expression>}
  **********************************************************/
+void logical_or_expression()
+{
+    int t;
+    logical_and_expression();
+    while (token == TK_OR_OR)
+    {
+        t = token;
+        get_token();
+        logical_and_expression();
+        gen_op(t);
+    }
+}
+
+void logical_and_expression()
+{
+    int t;
+    bitwise_or_expression();
+    while (token == TK_AND_AND)
+    {
+        t = token;
+        get_token();
+        bitwise_or_expression();
+        gen_op(t);
+    }
+}
+
+void bitwise_or_expression()
+{
+    int t;
+    bitwise_xor_expression();
+    while (token == TK_OR)
+    {
+        t = token;
+        get_token();
+        bitwise_xor_expression();
+        gen_op(t);
+    }
+}
+
+void bitwise_xor_expression()
+{
+    int t;
+    bitwise_and_expression();
+    while (token == TK_XOR)
+    {
+        t = token;
+        get_token();
+        bitwise_and_expression();
+        gen_op(t);
+    }
+}
+
+void bitwise_and_expression()
+{
+    int t;
+    equality_expression();
+    while (token == TK_AND)
+    {
+        t = token;
+        get_token();
+        equality_expression();
+        gen_op(t);
+    }
+}
+
 void equality_expression()
 {
+
 
     int t;
     relational_expression();
@@ -857,9 +1004,22 @@ void equality_expression()
 void relational_expression()
 {
     int t;
-    additive_expression();
+    shift_expression();
     while ((token == TK_LT || token == TK_LEQ) ||
            token == TK_GT || token == TK_GEQ) 
+	{
+        t = token;
+        get_token();
+        shift_expression();
+        gen_op(t);
+    }
+}
+
+void shift_expression()
+{
+    int t;
+    additive_expression();
+    while (token == TK_SHL || token == TK_SHR)
 	{
         t = token;
         get_token();
@@ -945,6 +1105,30 @@ void unary_expression()
         operand_push(&int_type, SC_GLOBAL, 0);
         unary_expression();
         gen_op(TK_MINUS);
+        break;
+	case TK_NOT:
+        get_token();
+        unary_expression();
+        operand_push(&int_type, SC_GLOBAL, 0);
+        gen_op(TK_EQ);
+        break;
+	case TK_TILDE:
+        get_token();
+        unary_expression();
+        operand_push(&int_type, SC_GLOBAL, -1);
+        gen_op(TK_XOR);
+        break;
+	case TK_INC:
+        get_token();
+        unary_expression();
+        check_lvalue();
+        gen_incdec_lvalue(1, 0);
+        break;
+	case TK_DEC:
+        get_token();
+        unary_expression();
+        check_lvalue();
+        gen_incdec_lvalue(-1, 0);
         break;
     case KW_SIZEOF:
 		sizeof_expression();
@@ -1035,6 +1219,13 @@ void postfix_expression()
 		else if (token == TK_OPENPA) 
 		{
 			argument_expression_list();
+		}
+		else if (token == TK_INC || token == TK_DEC)
+		{
+			int is_dec = (token == TK_DEC);
+			check_lvalue();
+			get_token();
+			gen_incdec_lvalue(is_dec ? -1 : 1, 1);
 		}
 		else
 			break;
