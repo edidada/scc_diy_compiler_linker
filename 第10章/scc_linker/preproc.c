@@ -82,145 +82,298 @@ static int dis_has(Dis *d,const char *name){
     for(;d;d=d->prev) if(!strcmp(d->name,name)) return 1;
     return 0;
 }
-
-static void expand_to_buf(const char *in, PBuf *out, Dis *dis, int line, const char *file);
-static char *concat_strings(const char *s);
-
-static void stringify_arg(PBuf *out,const char *arg){
-    const char *s=arg;
-    while(*s==' '||*s=='\t') s++;
-    int n=strlen(s); while(n>0 && (s[n-1]==' '||s[n-1]=='\t')) n--;
-    pb_ch(out,'"');
-    int i; for(i=0;i<n;i++){ char c=s[i]; if(c=='"'||c=='\\') pb_ch(out,'\\'); pb_ch(out,c); }
-    pb_ch(out,'"');
+static Dis *dis_add(Dis *d,const char *name){
+    if(!name) return d;
+    Dis *n=malloc(sizeof(Dis)); n->name=name; n->prev=d; return n;
+}
+static Dis *dis_union(Dis *a,Dis *b){
+    for(;b;b=b->prev) if(!dis_has(a,b->name)) a=dis_add(a,b->name);
+    return a;
+}
+static Dis *dis_inter(Dis *a,Dis *b){
+    Dis *r=NULL;
+    for(;a;a=a->prev) if(dis_has(b,a->name)) r=dis_add(r,a->name);
+    return r;
 }
 
-/* Resolve token pasting '##' in an already substituted body. */
-static char *resolve_paste(const char *s){
-    PBuf b; pb_init(&b); int i=0; int in_s=0,in_c=0,esc=0;
+typedef struct Tok { char *text; Dis *dis; } Tok;
+typedef struct TokVec { Tok *a; int n, cap; } TokVec;
+static void tv_init(TokVec *v){ v->a=NULL; v->n=v->cap=0; }
+static void tv_push(TokVec *v,Tok t){
+    if(v->n>=v->cap){ v->cap=v->cap?v->cap*2:16; v->a=realloc(v->a,sizeof(Tok)*v->cap); }
+    v->a[v->n++]=t;
+}
+static Tok tok_make(const char *s,const char *e,Dis *dis){ Tok t; t.text=xstrndup(s,(int)(e-s)); t.dis=dis; return t; }
+static Tok tok_text(const char *s,Dis *dis){ Tok t; t.text=xstrdup(s); t.dis=dis; return t; }
+static void tv_append(TokVec *v,const TokVec *src,Dis *dis){
+    int k; for(k=0;k<src->n;k++){ Tok t; t.text=xstrdup(src->a[k].text); t.dis=dis?dis:src->a[k].dis; tv_push(v,t); }
+}
+static void tv_free_tokens(TokVec *v){ int k; for(k=0;k<v->n;k++) free(v->a[k].text); free(v->a); v->a=NULL; v->n=v->cap=0; }
+static int is_quote_start(char c){ return c=='"'||c=='\''; }
+static const char *puncts3[]={"...","<<=",">>=",NULL};
+static const char *puncts2[]={"##","<<",">>","<=",">=","==","!=","&&","||","++","--","->","+=","-=","*=","/=","%=","&=","|=","^=",NULL};
+
+/* Tokenize a preprocessor line into preprocessing tokens. */
+static TokVec tokenize_pp(const char *s,Dis *dis){
+    TokVec v; tv_init(&v); int i=0;
     while(s[i]){
         char c=s[i];
-        if(in_s||in_c){ pb_ch(&b,c); if(esc) esc=0; else if(c=='\\') esc=1; else if(in_s&&c=='"') in_s=0; else if(in_c&&c=='\'') in_c=0; i++; continue; }
-        if(c=='"'){in_s=1;pb_ch(&b,c);i++;continue;}
-        if(c=='\''){in_c=1;pb_ch(&b,c);i++;continue;}
-        if(c=='#' && s[i+1]=='#'){
-            while(b.len>0 && (b.s[b.len-1]==' '||b.s[b.len-1]=='\t')) b.s[--b.len]=0;
-            i+=2; while(s[i]==' '||s[i]=='\t') i++;
+        if(c==' '||c=='\t'||c=='\r'||c=='\n'){ i++; continue; }
+        int st=i;
+        if(is_id0(c)){
+            i++; while(is_idc(s[i])) i++;
+            int len=i-st;
+            int ispref=(len==1 && (s[st]=='L'||s[st]=='u'||s[st]=='U')) || (len==2 && s[st]=='u' && s[st+1]=='8');
+            if(ispref && is_quote_start(s[i])){
+                char q=s[i++];
+                while(s[i]){ if(s[i]=='\\' && s[i+1]){ i+=2; continue; } if(s[i]==q){ i++; break; } i++; }
+            }
+            tv_push(&v,tok_make(s+st,s+i,dis)); continue;
+        }
+        if((c>='0'&&c<='9') || (c=='.' && s[i+1]>='0'&&s[i+1]<='9')){
+            i++;
+            while(s[i]){
+                char d=s[i];
+                if(is_idc(d)||d=='.'){
+                    i++;
+                    if(d=='e'||d=='E'||d=='p'||d=='P'){
+                        if(s[i]=='+'||s[i]=='-') i++;
+                    }
+                } else break;
+            }
+            tv_push(&v,tok_make(s+st,s+i,dis)); continue;
+        }
+        if(is_quote_start(c)){
+            char q=c; i++;
+            while(s[i]){ if(s[i]=='\\' && s[i+1]){ i+=2; continue; } if(s[i]==q){ i++; break; } i++; }
+            tv_push(&v,tok_make(s+st,s+i,dis)); continue;
+        }
+        int matched=0, k;
+        for(k=0;puncts3[k];k++){ if(!strncmp(s+i,puncts3[k],3)){ i+=3; tv_push(&v,tok_make(s+st,s+i,dis)); matched=1; break; } }
+        if(matched) continue;
+        for(k=0;puncts2[k];k++){ if(!strncmp(s+i,puncts2[k],2)){ i+=2; tv_push(&v,tok_make(s+st,s+i,dis)); matched=1; break; } }
+        if(matched) continue;
+        i++;
+        tv_push(&v,tok_make(s+st,s+i,dis));
+    }
+    return v;
+}
+
+static char *stringify_tokens(const TokVec *arg){
+    PBuf b; pb_init(&b); pb_ch(&b,'"');
+    int k; for(k=0;k<arg->n;k++){
+        if(k) pb_ch(&b,' ');
+        const char *t=arg->a[k].text; int j;
+        for(j=0;t[j];j++){ char c=t[j]; if(c=='"'||c=='\\') pb_ch(&b,'\\'); pb_ch(&b,c); }
+    }
+    pb_ch(&b,'"'); return pb_take(&b);
+}
+
+static void expand_macro_body(TokVec *out, Macro *m, TokVec *raw, TokVec *expanded,
+                              TokVec *va_raw, TokVec *va_exp, Dis *base, int line, const char *file);
+static void expand_nodes(void *headptr, int line, const char *file);
+static void expand_tokvec(TokVec *v, int line, const char *file);
+
+static int find_param(Macro *m,const char *name){
+    int p; for(p=0;p<m->nparams;p++) if(!strcmp(m->params[p],name)) return p;
+    return -1;
+}
+
+typedef struct TokNode { char *text; Dis *dis; struct TokNode *next; } TokNode;
+static TokNode *tn_make(const char *text, Dis *dis){
+    TokNode *n=malloc(sizeof(TokNode)); n->text=xstrdup(text?text:""); n->dis=dis; n->next=NULL; return n;
+}
+static void tn_free_list(TokNode *n){
+    while(n){ TokNode *nx=n->next; free(n->text); free(n); n=nx; }
+}
+static void expand_nodes(void *headptr, int line, const char *file){
+    TokNode **head=(TokNode**)headptr;
+    TokNode **link=head;
+    while(*link){
+        TokNode *node=*link;
+        const char *txt=node->text;
+        if(is_id0(txt[0])){
+            if(!strcmp(txt,"__LINE__")){
+                char tmp[32]; sprintf(tmp,"%d",line); free(node->text); node->text=xstrdup(tmp);
+                link=&node->next; continue;
+            }
+            if(!strcmp(txt,"__FILE__")){
+                PBuf fb; pb_init(&fb); pb_ch(&fb,'"'); pb_s(&fb,file?file:""); pb_ch(&fb,'"');
+                free(node->text); node->text=pb_take(&fb); link=&node->next; continue;
+            }
+            Macro *m=macro_find(txt);
+            if(m && !dis_has(node->dis,txt)){
+                if(!m->is_func){
+                    Dis *base=dis_add(node->dis,m->name);
+                    TokVec bt=tokenize_pp(m->body,base);
+                    TokNode *rep=NULL, **rt=&rep; int k;
+                    for(k=0;k<bt.n;k++){ TokNode *nn=tn_make(bt.a[k].text,base); *rt=nn; rt=&nn->next; }
+                    tv_free_tokens(&bt);
+                    *rt=node->next; *link=rep;
+                    free(node->text); free(node);
+                    continue;
+                }
+                if(node->next && !strcmp(node->next->text,"(")){
+                    TokNode *open=node->next;
+                    TokVec raw[64]; int k; for(k=0;k<64;k++) tv_init(&raw[k]);
+                    int nargs=0; TokVec cur; tv_init(&cur);
+                    int depth=1; TokNode *p=open->next; TokNode *close=NULL;
+                    while(p){
+                        const char *ct=p->text;
+                        if(!strcmp(ct,"(")){ depth++; tv_push(&cur,tok_text(ct,p->dis)); p=p->next; continue; }
+                        if(!strcmp(ct,")")){
+                            depth--;
+                            if(depth==0){ close=p; break; }
+                            tv_push(&cur,tok_text(ct,p->dis)); p=p->next; continue;
+                        }
+                        if(!strcmp(ct,",") && depth==1){
+                            if(nargs<64){ raw[nargs++]=cur; tv_init(&cur); }
+                            p=p->next; continue;
+                        }
+                        tv_push(&cur,tok_text(ct,p->dis)); p=p->next;
+                    }
+                    if(!close){
+                        tv_free_tokens(&cur); for(k=0;k<64;k++) tv_free_tokens(&raw[k]);
+                        link=&node->next; continue;
+                    }
+                    if(nargs<64) raw[nargs++]=cur; tv_init(&cur);
+                    if(nargs==1 && raw[0].n==0 && m->nparams==0 && !m->variadic){ nargs=0; }
+                    TokVec va; tv_init(&va);
+                    if(m->variadic && nargs>m->nparams){
+                        int q; for(q=m->nparams;q<nargs;q++){
+                            if(q>m->nparams) tv_push(&va,tok_text(",",NULL));
+                            tv_append(&va,&raw[q],NULL);
+                        }
+                    }
+                    TokVec exp[64]; for(k=0;k<64;k++){
+                        tv_init(&exp[k]);
+                        if(k<nargs){ tv_append(&exp[k],&raw[k],NULL); expand_tokvec(&exp[k],line,file); }
+                    }
+                    TokVec va_exp; tv_init(&va_exp);
+                    if(m->variadic){ tv_append(&va_exp,&va,NULL); expand_tokvec(&va_exp,line,file); }
+                    Dis *base=dis_add(dis_inter(node->dis, close->dis), m->name);
+                    TokVec rep; tv_init(&rep);
+                    expand_macro_body(&rep,m,raw,exp,&va,&va_exp,base,line,file);
+                    TokNode *after=close->next;
+                    TokNode *chain=NULL, **rt=&chain;
+                    for(k=0;k<rep.n;k++){
+                        if(rep.a[k].text[0]==0) continue;
+                        TokNode *nn=tn_make(rep.a[k].text,rep.a[k].dis);
+                        *rt=nn; rt=&nn->next;
+                    }
+                    *rt=after;
+                    TokNode *q=node;
+                    while(q!=after){ TokNode *nx=q->next; free(q->text); free(q); q=nx; }
+                    *link=chain;
+                    free(rep.a);
+                    for(k=0;k<64;k++){ tv_free_tokens(&raw[k]); tv_free_tokens(&exp[k]); }
+                    tv_free_tokens(&va); tv_free_tokens(&va_exp);
+                    continue;
+                }
+            }
+        }
+        link=&node->next;
+    }
+}
+
+static void expand_tokvec(TokVec *v, int line, const char *file){
+    TokNode *head=NULL, **tp=&head; int k;
+    for(k=0;k<v->n;k++){
+        TokNode *nn=tn_make(v->a[k].text,v->a[k].dis);
+        *tp=nn; tp=&nn->next;
+    }
+    tv_free_tokens(v);
+    expand_nodes(&head,line,file);
+    tv_init(v);
+    TokNode *n; for(n=head;n;n=n->next){ Tok t; t.text=xstrdup(n->text); t.dis=n->dis; tv_push(v,t); }
+    tn_free_list(head);
+}
+
+static void expand_macro_body(TokVec *out, Macro *m, TokVec *raw, TokVec *expanded,
+                              TokVec *va_raw, TokVec *va_exp, Dis *base, int line, const char *file){
+    TokVec body=tokenize_pp(m->body,NULL);
+    TokVec sub; tv_init(&sub);
+    int j;
+    for(j=0;j<body.n;j++){
+        Tok *bt=&body.a[j];
+        if(!strcmp(bt->text,"#") && j+1<body.n){
+            Tok *nx=&body.a[j+1];
+            int pi=-1;
+            if(m->variadic && !strcmp(nx->text,"__VA_ARGS__")){ pi=m->nparams; }
+            else pi=find_param(m,nx->text);
+            if(pi>=0){
+                TokVec *src=NULL;
+                if(pi==m->nparams && m->variadic) src=va_raw; else if(pi<32) src=&raw[pi];
+                if(src){
+                    char *str=stringify_tokens(src);
+                    tv_push(&sub,tok_text(str,bt->dis)); free(str); j++; continue;
+                }
+            }
+        }
+        if(!strcmp(bt->text,"__VA_ARGS__") && m->variadic){
+            TokVec *src=va_exp;
+            int ispaste=(j>0 && !strcmp(body.a[j-1].text,"##")) || (j+1<body.n && !strcmp(body.a[j+1].text,"##"));
+            if(ispaste) src=va_raw;
+            if(src->n==0 && ispaste) tv_push(&sub,tok_text("",bt->dis));
+            else tv_append(&sub,src,NULL);
             continue;
         }
-        pb_ch(&b,c); i++;
+        int pi=find_param(m,bt->text);
+        if(pi>=0){
+            TokVec *src;
+            int ispaste=(j>0 && !strcmp(body.a[j-1].text,"##")) || (j+1<body.n && !strcmp(body.a[j+1].text,"##"));
+            src=ispaste ? &raw[pi] : &expanded[pi];
+            if(src->n==0 && ispaste) tv_push(&sub,tok_text("",bt->dis));
+            else tv_append(&sub,src,NULL);
+            continue;
+        }
+        tv_push(&sub,tok_text(bt->text,bt->dis));
     }
-    return pb_take(&b);
+    TokVec res; tv_init(&res);
+    for(j=0;j<sub.n;j++){
+        if(!strcmp(sub.a[j].text,"##")){
+            if(res.n>0 && j+1<sub.n){
+                Tok left=res.a[--res.n];
+                Tok right=sub.a[++j];
+                PBuf cb; pb_init(&cb); pb_s(&cb,left.text); pb_s(&cb,right.text);
+                free(left.text);
+                Tok comb; comb.text=pb_take(&cb); comb.dis=left.dis;
+                tv_push(&res,comb);
+            } else if(j+1<sub.n){
+                Tok right=sub.a[++j]; tv_push(&res,tok_text(right.text,right.dis));
+            }
+            continue;
+        }
+        tv_push(&res,tok_text(sub.a[j].text,sub.a[j].dis));
+    }
+    for(j=0;j<res.n;j++){
+        if(res.a[j].text[0]==0) continue;
+        res.a[j].dis=dis_union(res.a[j].dis,base);
+        tv_push(out,res.a[j]);
+    }
+    free(res.a);
+    tv_free_tokens(&body); tv_free_tokens(&sub);
 }
 
 static void expand_to_buf(const char *in, PBuf *out, Dis *dis, int line, const char *file){
-    int i=0, n=strlen(in);
-    while(i<n){
-        char c=in[i];
-        if(is_id0(c)){
-            int j=i+1; while(j<n && is_idc(in[j])) j++;
-            char *id=xstrndup(in+i,j-i);
-            if(!strcmp(id,"__LINE__")){ char tmp[32]; sprintf(tmp,"%d",line); pb_s(out,tmp); free(id); i=j; continue; }
-            if(!strcmp(id,"__FILE__")){ pb_ch(out,'"'); pb_s(out,file?file:""); pb_ch(out,'"'); free(id); i=j; continue; }
-            Macro *m=macro_find(id);
-            if(m && !dis_has(dis,id)){
-                if(!m->is_func){
-                    PBuf eb; pb_init(&eb); Dis nd={id,dis};
-                    expand_to_buf(m->body,&eb,&nd,line,file);
-                    pb_n(out,eb.s,eb.len); free(eb.s); free(id); i=j; continue;
-                } else {
-                    int k=j; while(k<n && (in[k]==' '||in[k]=='\t')) k++;
-                    if(k<n && in[k]=='('){
-                        int p=k+1, depth=1; int in_s=0,in_c=0,esc=0;
-                        char *raw[64]; int nraw=0; int start=p;
-                        while(p<n && depth>0){
-                            char d=in[p];
-                            if(in_s||in_c){ if(esc) esc=0; else if(d=='\\') esc=1; else if(in_s&&d=='"') in_s=0; else if(in_c&&d=='\'') in_c=0; p++; continue; }
-                            if(d=='"'){in_s=1;p++;continue;}
-                            if(d=='\''){in_c=1;p++;continue;}
-                            if(d=='(') depth++;
-                            else if(d==')'){ depth--; if(depth==0){ if(nraw<64) raw[nraw++]=trim_dup(in+start,p-start); break; } }
-                            else if(d==',' && depth==1){ if(nraw<64) raw[nraw++]=trim_dup(in+start,p-start); start=p+1; }
-                            p++;
-                        }
-                        /* Handle zero-parameter invocation Foo(): one empty raw arg. */
-                        if(nraw==1 && raw[0][0]==0 && m->nparams==0 && !m->variadic){
-                            free(raw[0]); nraw=0;
-                        }
-                        char *args[64]; int nargs=nraw;
-                        int q; for(q=0;q<nargs;q++) args[q]=raw[q];
-                        /* Collect variadic tail into __VA_ARGS__ string. */
-                        char *va=NULL;
-                        if(m->variadic){
-                            if(nargs>m->nparams){
-                                PBuf vb; pb_init(&vb);
-                                for(q=m->nparams;q<nargs;q++){ if(q>m->nparams) pb_ch(&vb,','); pb_s(&vb,args[q]); }
-                                va=pb_take(&vb);
-                            } else va=xstrdup("");
-                        }
-                        /* Pre-expand arguments for normal substitution. */
-                        char *eargs[64];
-                        for(q=0;q<nargs;q++){
-                            PBuf ab; pb_init(&ab); expand_to_buf(args[q],&ab,dis,line,file); eargs[q]=pb_take(&ab);
-                        }
-                        char *eva=NULL;
-                        if(m->variadic){ PBuf ab; pb_init(&ab); expand_to_buf(va,&ab,dis,line,file); eva=pb_take(&ab); }
-                        /* Substitute body parameters, # and __VA_ARGS__. */
-                        PBuf sub; pb_init(&sub);
-                        int bi=0, blen=strlen(m->body);
-                        while(bi<blen){
-                            char bc=m->body[bi];
-                            if(bc=='#' && (bi==0||m->body[bi-1]!='#') && m->body[bi+1]!='#'){
-                                int q2=bi+1; while(q2<blen && (m->body[q2]==' '||m->body[q2]=='\t')) q2++;
-                                if(q2<blen && is_id0(m->body[q2])){
-                                    int e2=q2+1; while(e2<blen && is_idc(m->body[e2])) e2++;
-                                    char *pn=xstrndup(m->body+q2,e2-q2);
-                                    int pi=-1, pj; for(pj=0;pj<m->nparams;pj++) if(!strcmp(m->params[pj],pn)) pi=pj;
-                                    if(pi>=0 && pi<nargs){ stringify_arg(&sub,args[pi]); bi=e2; free(pn); continue; }
-                                    free(pn);
-                                }
-                            }
-                            if(is_id0(bc)){
-                                int e2=bi+1; while(e2<blen && is_idc(m->body[e2])) e2++;
-                                char *bn=xstrndup(m->body+bi,e2-bi);
-                                if(!strcmp(bn,"__VA_ARGS__") && m->variadic){ pb_s(&sub,eva?eva:""); bi=e2; free(bn); continue; }
-                                int pi=-1,pj; for(pj=0;pj<m->nparams;pj++) if(!strcmp(m->params[pj],bn)) pi=pj;
-                                if(pi>=0){
-                                    int ispaste=0;
-                                    int l=bi-1; while(l>=0 && (m->body[l]==' '||m->body[l]=='\t')) l--;
-                                    if(l>=1 && m->body[l]=='#' && m->body[l-1]=='#') ispaste=1;
-                                    int r=e2; while(r<blen && (m->body[r]==' '||m->body[r]=='\t')) r++;
-                                    if(r+1<blen && m->body[r]=='#' && m->body[r+1]=='#') ispaste=1;
-                                    if(ispaste) pb_s(&sub, pi<nargs?args[pi]:"");
-                                    else pb_s(&sub, pi<nargs?eargs[pi]:"");
-                                    bi=e2; free(bn); continue;
-                                }
-                                pb_n(&sub,bn,e2-bi); bi=e2; free(bn); continue;
-                            }
-                            pb_ch(&sub,bc); bi++;
-                        }
-                        char *pasted=resolve_paste(sub.s);
-                        PBuf rb; pb_init(&rb); Dis nd={id,dis};
-                        expand_to_buf(pasted,&rb,&nd,line,file);
-                        pb_n(out,rb.s,rb.len); free(rb.s); free(pasted);
-                        pb_init(&sub); free(sub.s);
-                        for(q=0;q<nraw;q++) free(raw[q]);
-                        for(q=0;q<nargs;q++) free(eargs[q]);
-                        free(va); free(eva); free(id);
-                        i=p+1; continue;
-                    }
-                }
-            }
-            pb_n(out,id,strlen(id)); free(id); i=j; continue;
-        }
-        if(c=='"' || c=='\''){
-            char q=c; pb_ch(out,c); i++;
-            while(i<n){ char d=in[i]; pb_ch(out,d); i++; if(d=='\\'&&i<n){ pb_ch(out,in[i]); i++; } else if(d==q) break; }
-            continue;
-        }
-        pb_ch(out,c); i++;
+    TokVec v=tokenize_pp(in,dis);
+    TokNode *head=NULL, **tp=&head; int k;
+    for(k=0;k<v.n;k++){
+        TokNode *nn=tn_make(v.a[k].text,v.a[k].dis);
+        *tp=nn; tp=&nn->next;
     }
+    tv_free_tokens(&v);
+    expand_nodes(&head,line,file);
+    int first=1;
+    TokNode *n; for(n=head;n;n=n->next){
+        if(!n->text[0]) continue;
+        if(!first) pb_ch(out,' ');
+        pb_s(out,n->text); first=0;
+    }
+    tn_free_list(head);
 }
+
+static char *concat_strings(const char *s);
 
 /* ---------------- #if expression evaluator ---------------- */
 typedef struct PExpr { const char *s; int pos; int err; } PExpr;
@@ -520,7 +673,12 @@ static void process_text(const char *text, FILE *out, const char *display, int d
                     char *inc=NULL;
                     if(*s=='<' || *s=='"'){
                         char close=*s=='<'?'>':'"'; s++;
-                        char *e=strchr(s,close); if(e) inc=xstrndup(s,e-s);
+                        char *e=strchr(s,close);
+                        if(e){
+                            PBuf ib; pb_init(&ib); char *r;
+                            for(r=s;r<e;r++) if(*r!=' ' && *r!='\t') pb_ch(&ib,*r);
+                            inc=pb_take(&ib);
+                        }
                     }
                     if(!inc) { pp_file=display; pp_line=logical_line; error("#include 格式错误"); }
                     else if(!find_and_process_include(inc,display,out,depth)){ pp_file=display; pp_line=logical_line; error("找不到头文件:%s",inc); }

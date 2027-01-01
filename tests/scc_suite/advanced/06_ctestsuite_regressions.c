@@ -12,6 +12,13 @@ struct U u = { 1, 2, 3, { 4, 5 } };
 struct CL { int a; int b; };
 struct CL *gcl = &(struct CL){ 3, 4 };
 
+#define SCC_CAT2(a,b) a##b
+#define SCC_CAT(a,b) SCC_CAT2(a,b)
+#define AB(x) SCC_CAT(x,y)
+#define SCC_P(A,B) A ## B
+#define SCC_Q(A,B) A ## B+
+#define SCC_ADD(a,b,c) a b c
+
 int main()
 {
     wchar_t s[] = L"hi你好";
@@ -40,6 +47,22 @@ int main()
         struct CL *lcl = &(struct CL){ 5, 6 };
         if (lcl->a != 5 || lcl->b != 6)
             return 8;
+    }
+    {
+        int xy = 42;
+        if (SCC_CAT(A,B)(x) != 42)
+            return 9;
+    }
+    {
+        int SCC_P(scc_,bob) = 42;
+        int jim = 21;
+        if (scc_bob != 42)
+            return 10;
+        jim = 60 SCC_Q(+,)3;
+        if (jim != 63)
+            return 11;
+        if (SCC_ADD(1,+,2) SCC_ADD(+,,) SCC_ADD(,2,*) SCC_ADD(,7,) SCC_ADD(,,) != 17)
+            return 12;
     }
     return 0;
 }

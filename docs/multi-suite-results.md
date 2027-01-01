@@ -10,21 +10,28 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（提交 77346d0 + 本轮修改）：
+当前基线（提交 52781d3 + 本轮预处理器 token 级宏展开重写）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
 | `tests/scc_suite` | 20 | 20 | 0 | 0 | 0 | 0 |
-| `c-testsuite/tests/single-exec` | 220 | 198 | 22 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 50 | 81 | 7 | 12 | 3 |
+| `c-testsuite/tests/single-exec` | 220 | 202 | 18 | 0 | 0 | 0 |
+| `tinycc/tests/tests2` | 150 | 52 | 79 | 7 | 12 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| **合计** | **491** | **369** | **103** | **7** | **12** | **3** |
+| **合计** | **491** | **375** | **97** | **7** | **12** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
-- c-testsuite：缺少类型区分符/浮点类型（8，`float`/`double` 未实现）、缺少标识符或常量（6，复合字面量与 GNU 扩展为主）、无效类型标识符（2）、临时槽耗尽（1）、缺少左值（1）。
-- tinycc/tests2：缺少类型区分符（21，`inline`/`_Alignas`/`_Atomic`/`typeof` 等 C11/GNU 声明）、输出不匹配（12）、缺少标识符或常量（8）、缺少 `]`（5，VLA/复杂数组声明）、无效类型标识符（5）、链接失败（7，部分缺少 `main` 或外部符号）。
+- c-testsuite：缺少类型区分符/浮点类型（8，`float`/`double` 未实现）、GNU 扩展/初始化器（4，`__attribute__`/语句表达式/`_Generic` 等）、无效类型标识符（2）、临时槽耗尽（1）、抽象函数声明（1）、VLA（1）、枚举位域（1）。
+- tinycc/tests2：缺少类型区分符（21，`inline`/`_Alignas`/`_Atomic`/`typeof` 等 C11/GNU 声明）、输出不匹配（12）、缺少标识符或常量（7）、缺少 `]`（5，VLA/复杂数组声明）、无效类型标识符（5）、缺少 `,`（5，位域/复杂声明）。
 - wacc：全部 101 个 valid 用例通过，无失败。
+
+本轮修复：
+
+- 重写预处理器宏展开为 token 级链表重扫：替换列表按标准 hideset（函数宏取宏名 token 与右括号 token 的 hide set 交集）逐 token 展开，替换结果与后续输入 token 处于同一 token 流中，因此 `CAT(A,B)(x)` 类跨边界宏调用可继续展开。
+- `##` token pasting 改为 token 级处理：空实参在粘贴位置使用占位符，不再让 `+##+` 之类的文本拼接把相邻 token 粘成 `++`；同时保留不带 `##` 的相邻 token 边界。
+- `#include` 解析时去掉 token 化加入的空格，修复 `<stdio.h>` 被展开成 `< stdio . h >` 的问题。
+- 新增回归：`tests/scc_suite/advanced/06_ctestsuite_regressions.c` 增加 `CAT(A,B)(x)` 跨边界重扫、空实参 `P(scc_,bob)`、`Q(+,)3`、多空实参拼接用例。
 
 本轮修复：
 
