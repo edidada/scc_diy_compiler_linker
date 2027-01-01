@@ -581,33 +581,146 @@ static char *clean_source(const char *raw){
 static const char *builtin_header(const char *name){
     if(!strcmp(name,"stdio.h")) return
         "#define NULL 0\n#define EOF (-1)\n"
+        "#define SEEK_SET 0\n#define SEEK_CUR 1\n#define SEEK_END 2\n"
         "typedef struct FILE FILE;\n"
-        "int printf(char *fmt, ...);\nint sprintf(char *s, char *fmt, ...);\n"
-        "int puts(char *s);\nint putchar(int c);\nint getchar();\n"
-        "FILE *fopen(char *p, char *m);\nint fclose(FILE *f);\n"
-        "int fwrite(char *p, int s, int n, FILE *f);\nint fread(char *p, int s, int n, FILE *f);\n"
-        "int fprintf(FILE *f, char *fmt, ...);\nint fgetc(FILE *f);\nint fputc(int c, FILE *f);\nint getc(FILE *f);\nchar *fgets(char *s, int n, FILE *f);\n"
-        "extern FILE *stdout;\n";
+        "int printf(const char *fmt, ...);\nint sprintf(char *s, const char *fmt, ...);\n"
+        "int snprintf(char *s, int n, const char *fmt, ...);\nint sscanf(const char *s, const char *fmt, ...);\n"
+        "int puts(const char *s);\nint putchar(int c);\nint getchar(void);\n"
+        "FILE *fopen(const char *p, const char *m);\nint fclose(FILE *f);\n"
+        "int fwrite(const void *p, int s, int n, FILE *f);\nint fread(void *p, int s, int n, FILE *f);\n"
+        "int fprintf(FILE *f, const char *fmt, ...);\nint fgetc(FILE *f);\nint fputc(int c, FILE *f);\n"
+        "int getc(FILE *f);\nint ungetc(int c, FILE *f);\nint fflush(FILE *f);\n"
+        "char *fgets(char *s, int n, FILE *f);\nint feof(FILE *f);\nint ferror(FILE *f);\n"
+        "void rewind(FILE *f);\nint fseek(FILE *f, long off, int whence);\n"
+        "void perror(const char *s);\nint remove(const char *p);\nint rename(const char *a, const char *b);\n"
+        "extern FILE *stdin;\nextern FILE *stdout;\nextern FILE *stderr;\n";
     if(!strcmp(name,"stdlib.h")) return
         "#define NULL 0\n#define EXIT_SUCCESS 0\n#define EXIT_FAILURE 1\n"
-        "int abs(int x);\nint atoi(char *s);\nvoid *malloc(int n);\nvoid *calloc(int n, int m);\nvoid free(void *p);\nvoid exit(int c);\n";
+        "#define RAND_MAX 2147483647\n"
+        "int abs(int x);\nlong labs(long x);\nint atoi(const char *s);\nlong atol(const char *s);\n"
+        "long strtol(const char *s, char **e, int b);\nunsigned long strtoul(const char *s, char **e, int b);\n"
+        "double strtod(const char *s, char **e);\n"
+        "void *malloc(int n);\nvoid *calloc(int n, int m);\nvoid *realloc(void *p, int n);\nvoid free(void *p);\n"
+        "void exit(int c);\nvoid abort(void);\nint rand(void);\nvoid srand(unsigned int s);\n"
+        "int system(const char *s);\n";
     if(!strcmp(name,"string.h")) return
-        "int strlen(char *s);\nint strcmp(char *a, char *b);\nchar *strcpy(char *d, char *s);\nvoid *memset(void *p, int c, int n);\n"
-        "char *strncpy(char *d, char *s, int n);\nchar *strcat(char *d, char *s);\nint strncmp(char *a, char *b, int n);\n"
-        "char *strchr(char *s, int c);\nchar *strrchr(char *s, int c);\nchar *strstr(char *h, char *n);\n";
+        "int strlen(const char *s);\nint strcmp(const char *a, const char *b);\n"
+        "char *strcpy(char *d, const char *s);\nvoid *memset(void *p, int c, int n);\n"
+        "void *memcpy(void *d, const void *s, int n);\nvoid *memmove(void *d, const void *s, int n);\n"
+        "int memcmp(const void *a, const void *b, int n);\nvoid *memchr(const void *p, int c, int n);\n"
+        "char *strncpy(char *d, const char *s, int n);\nchar *strcat(char *d, const char *s);\n"
+        "char *strncat(char *d, const char *s, int n);\nint strncmp(const char *a, const char *b, int n);\n"
+        "char *strchr(const char *s, int c);\nchar *strrchr(const char *s, int c);\n"
+        "char *strstr(const char *h, const char *n);\nchar *strdup(const char *s);\nchar *strerror(int e);\n";
     if(!strcmp(name,"stdint.h")) return
-        "#define int8_t char\n#define int16_t short\n#define int32_t int\n#define int64_t long\n#define intptr_t long\n#define size_t long\n#define uint8_t int\n#define uint16_t int\n#define uint32_t int\n#define uint64_t long\n";
-    if(!strcmp(name,"stddef.h")) return "#define NULL 0\n#define size_t long\n";
-    if(!strcmp(name,"stdarg.h")) return "#define va_list char *\n";
-    if(!strcmp(name,"limits.h")) return "#define CHAR_BIT 8\n#define INT_MAX 2147483647\n#define INT_MIN (-2147483647-1)\n";
+        "typedef signed char int8_t;\ntypedef short int16_t;\ntypedef int int32_t;\ntypedef long int64_t;\n"
+        "typedef unsigned char uint8_t;\ntypedef unsigned short uint16_t;\ntypedef unsigned int uint32_t;\ntypedef unsigned long uint64_t;\n"
+        "typedef signed char int_least8_t;\ntypedef short int_least16_t;\ntypedef int int_least32_t;\ntypedef long int_least64_t;\n"
+        "typedef unsigned char uint_least8_t;\ntypedef unsigned short uint_least16_t;\ntypedef unsigned int uint_least32_t;\ntypedef unsigned long uint_least64_t;\n"
+        "typedef long intptr_t;\ntypedef unsigned long uintptr_t;\ntypedef long intmax_t;\ntypedef unsigned long uintmax_t;\n"
+        "typedef unsigned long size_t;\ntypedef long ptrdiff_t;\n"
+        "#define INT8_MIN (-128)\n#define INT8_MAX 127\n#define UINT8_MAX 255\n"
+        "#define INT16_MIN (-32767-1)\n#define INT16_MAX 32767\n#define UINT16_MAX 65535\n"
+        "#define INT32_MIN (-2147483647-1)\n#define INT32_MAX 2147483647\n#define UINT32_MAX 4294967295U\n"
+        "#define INT64_MIN (-9223372036854775807L-1)\n#define INT64_MAX 9223372036854775807L\n#define UINT64_MAX 18446744073709551615UL\n"
+        "#define INTPTR_MAX 9223372036854775807L\n#define UINTPTR_MAX 18446744073709551615UL\n"
+        "#define SIZE_MAX 18446744073709551615UL\n";
+    if(!strcmp(name,"stddef.h")) return
+        "#define NULL 0\n#define offsetof(t,m) __builtin_offsetof(t,m)\n"
+        "typedef unsigned long size_t;\ntypedef long ptrdiff_t;\ntypedef int wchar_t;\n";
+    if(!strcmp(name,"stdarg.h")) return
+        "typedef char *va_list;\n#define va_start(ap,last) ((ap)=0)\n#define va_arg(ap,t) (*(t*)0)\n#define va_end(ap) ((void)0)\n#define va_copy(d,s) ((d)=(s))\n";
+    if(!strcmp(name,"limits.h")) return
+        "#define CHAR_BIT 8\n#define SCHAR_MIN (-128)\n#define SCHAR_MAX 127\n#define UCHAR_MAX 255\n"
+        "#define CHAR_MIN (-128)\n#define CHAR_MAX 127\n#define SHRT_MIN (-32767-1)\n#define SHRT_MAX 32767\n#define USHRT_MAX 65535\n"
+        "#define INT_MAX 2147483647\n#define INT_MIN (-2147483647-1)\n#define UINT_MAX 4294967295U\n"
+        "#define LONG_MAX 9223372036854775807L\n#define LONG_MIN (-9223372036854775807L-1)\n#define ULONG_MAX 18446744073709551615UL\n"
+        "#define LLONG_MAX 9223372036854775807LL\n#define LLONG_MIN (-9223372036854775807LL-1)\n#define ULLONG_MAX 18446744073709551615ULL\n";
     if(!strcmp(name,"stdbool.h")) return "#define bool int\n#define true 1\n#define false 0\n";
-    if(!strcmp(name,"ctype.h")) return "int isdigit(int c);\nint isalpha(int c);\nint isspace(int c);\n";
-    if(!strcmp(name,"math.h")) return "int abs(int x);\n";
-    if(!strcmp(name,"wchar.h")) return "#define wchar_t int\n";
+    if(!strcmp(name,"ctype.h")) return
+        "int isdigit(int c);\nint isalpha(int c);\nint isalnum(int c);\nint isspace(int c);\n"
+        "int islower(int c);\nint isupper(int c);\nint isprint(int c);\nint iscntrl(int c);\n"
+        "int ispunct(int c);\nint isxdigit(int c);\nint tolower(int c);\nint toupper(int c);\n";
+    if(!strcmp(name,"math.h")) return
+        "int abs(int x);\ndouble fabs(double x);\ndouble sin(double x);\ndouble cos(double x);\n"
+        "double tan(double x);\ndouble asin(double x);\ndouble acos(double x);\ndouble atan(double x);\n"
+        "double atan2(double y, double x);\ndouble sqrt(double x);\ndouble pow(double x, double y);\n"
+        "double exp(double x);\ndouble log(double x);\ndouble log10(double x);\ndouble floor(double x);\n"
+        "double ceil(double x);\ndouble fmod(double x, double y);\n";
+    if(!strcmp(name,"float.h")) return
+        "#define FLT_RADIX 2\n#define FLT_MANT_DIG 24\n#define DBL_MANT_DIG 53\n#define DBL_DIG 15\n#define FLT_DIG 6\n"
+        "#define FLT_MIN_EXP (-125)\n#define FLT_MAX_EXP 128\n#define DBL_MIN_EXP (-1021)\n#define DBL_MAX_EXP 1024\n"
+        "#define FLT_EPSILON 1.19209290e-7F\n#define DBL_EPSILON 2.2204460492503131e-16\n"
+        "#define FLT_MIN 1.17549435e-38F\n#define DBL_MIN 2.2250738585072014e-308\n"
+        "#define FLT_MAX 3.40282347e+38F\n#define DBL_MAX 1.7976931348623157e+308\n";
+    if(!strcmp(name,"wchar.h")) return
+        "#define NULL 0\ntypedef int wchar_t;\ntypedef unsigned long size_t;\n";
     if(!strcmp(name,"assert.h")) return "#define assert(x) 0\n";
+    if(!strcmp(name,"errno.h")) return
+        "int *__errno_location(void);\n#define errno (*__errno_location())\n"
+        "#define EPERM 1\n#define ENOENT 2\n#define ESRCH 3\n#define EINTR 4\n#define EIO 5\n#define EBADF 9\n"
+        "#define EAGAIN 11\n#define ENOMEM 12\n#define EACCES 13\n#define EFAULT 14\n#define EBUSY 16\n#define EEXIST 17\n#define EINVAL 22\n";
+    if(!strcmp(name,"setjmp.h")) return
+        "typedef long jmp_buf[25];\ntypedef long sigjmp_buf[25];\n"
+        "int setjmp(jmp_buf env);\nvoid longjmp(jmp_buf env, int val);\n"
+        "int __sigsetjmp(sigjmp_buf env, int savemask);\n#define sigsetjmp(env,savemask) __sigsetjmp(env,savemask)\nvoid siglongjmp(sigjmp_buf env, int val);\n";
+    if(!strcmp(name,"pthread.h")) return
+        "#define NULL 0\ntypedef unsigned long pthread_t;\ntypedef unsigned int pthread_key_t;\n"
+        "typedef union { char __size[56]; long __al; } pthread_attr_t;\n"
+        "typedef union { char __size[40]; long __al; } pthread_mutex_t;\n"
+        "typedef union { char __size[48]; long __al; } pthread_cond_t;\n"
+        "typedef union { char __size[4]; int __al; } pthread_condattr_t;\n"
+        "typedef union { char __size[4]; int __al; } pthread_mutexattr_t;\n"
+        "typedef union { char __size[8]; long __al; } pthread_rwlock_t;\n"
+        "typedef union { char __size[56]; long __al; } pthread_rwlockattr_t;\n"
+        "#define PTHREAD_PROCESS_SHARED 1\n#define PTHREAD_PROCESS_PRIVATE 0\n"
+        "#define PTHREAD_MUTEX_INITIALIZER { { 0 } }\n#define PTHREAD_COND_INITIALIZER { { 0 } }\n"
+        "int pthread_create(pthread_t *t, const void *a, void *(*fn)(void *), void *arg);\n"
+        "int pthread_join(pthread_t t, void **r);\nvoid pthread_exit(void *r);\npthread_t pthread_self(void);\n"
+        "int pthread_condattr_init(pthread_condattr_t *a);\nint pthread_condattr_destroy(pthread_condattr_t *a);\n"
+        "int pthread_condattr_setpshared(pthread_condattr_t *a, int v);\n"
+        "int pthread_cond_init(pthread_cond_t *c, const pthread_condattr_t *a);\n"
+        "int pthread_cond_destroy(pthread_cond_t *c);\nint pthread_cond_wait(pthread_cond_t *c, pthread_mutex_t *m);\n"
+        "int pthread_cond_signal(pthread_cond_t *c);\nint pthread_cond_broadcast(pthread_cond_t *c);\n"
+        "int pthread_mutex_init(pthread_mutex_t *m, const pthread_mutexattr_t *a);\n"
+        "int pthread_mutex_destroy(pthread_mutex_t *m);\nint pthread_mutex_lock(pthread_mutex_t *m);\n"
+        "int pthread_mutex_unlock(pthread_mutex_t *m);\n";
+    if(!strcmp(name,"sys/mman.h")) return
+        "#define PROT_NONE 0\n#define PROT_READ 1\n#define PROT_WRITE 2\n#define PROT_EXEC 4\n"
+        "#define MAP_SHARED 1\n#define MAP_PRIVATE 2\n#define MAP_FIXED 16\n#define MAP_ANONYMOUS 32\n#define MAP_FAILED ((void*)-1)\n"
+        "void *mmap(void *addr, unsigned long len, int prot, int flags, int fd, long off);\n"
+        "int munmap(void *addr, unsigned long len);\nint mprotect(void *addr, unsigned long len, int prot);\n";
+    if(!strcmp(name,"sys/types.h")) return
+        "typedef unsigned long size_t;\ntypedef long ssize_t;\ntypedef int pid_t;\ntypedef long time_t;\ntypedef long off_t;\n";
+    if(!strcmp(name,"unistd.h")) return
+        "#define STDIN_FILENO 0\n#define STDOUT_FILENO 1\n#define STDERR_FILENO 2\n"
+        "typedef unsigned long size_t;\ntypedef long ssize_t;\ntypedef int pid_t;\n"
+        "int fork(void);\nint getpid(void);\nint kill(int pid, int sig);\nunsigned int sleep(unsigned int s);\n"
+        "int close(int fd);\nlong read(int fd, void *b, unsigned long n);\nlong write(int fd, const void *b, unsigned long n);\n"
+        "void _exit(int c);\nchar *getcwd(char *b, unsigned long n);\n";
+    if(!strcmp(name,"signal.h")) return
+        "typedef int sig_atomic_t;\ntypedef unsigned long sigset_t;\n"
+        "typedef void (*sighandler_t)(int);\n#define SIGCHLD 17\n#define SIGUSR1 10\n#define SIGINT 2\n#define SIGTERM 15\n"
+        "#define SIG_SETMASK 2\nstruct sigaction { sighandler_t sa_handler; sigset_t sa_mask; int sa_flags; };\n"
+        "int sigemptyset(sigset_t *s);\nint sigaddset(sigset_t *s, int sig);\nint sigismember(const sigset_t *s, int sig);\n"
+        "int sigaction(int sig, const struct sigaction *a, struct sigaction *o);\nint sigprocmask(int how, const sigset_t *s, sigset_t *o);\n"
+        "int kill(int pid, int sig);\n";
+    if(!strcmp(name,"semaphore.h")) return
+        "typedef union { char __size[32]; long __al; } sem_t;\n"
+        "int sem_init(sem_t *s, int pshared, unsigned int v);\nint sem_destroy(sem_t *s);\n"
+        "int sem_wait(sem_t *s);\nint sem_post(sem_t *s);\n";
+    if(!strcmp(name,"sys/wait.h")) return "typedef int pid_t;\npid_t wait(int *status);\n";
+    if(!strcmp(name,"sys/time.h")) return
+        "typedef long time_t;\ntypedef long suseconds_t;\nstruct timeval { time_t tv_sec; suseconds_t tv_usec; };\n"
+        "int gettimeofday(struct timeval *tv, void *tz);\n";
+    if(!strcmp(name,"stdatomic.h")) return
+        "#define _Atomic\n#define memory_order_relaxed 0\n#define memory_order_consume 1\n"
+        "#define memory_order_acquire 2\n#define memory_order_release 3\n#define memory_order_acq_rel 4\n"
+        "#define memory_order_seq_cst 5\n#define __ATOMIC_RELAXED 0\n#define __ATOMIC_CONSUME 1\n"
+        "#define __ATOMIC_ACQUIRE 2\n#define __ATOMIC_RELEASE 3\n#define __ATOMIC_ACQ_REL 4\n#define __ATOMIC_SEQ_CST 5\n"
+        "typedef int memory_order;\n";
     return NULL;
 }
-
 static void define_macro(const char *rest,int line,const char *file){
     const char *p=rest;
     while(*p==' '||*p=='\t') p++;

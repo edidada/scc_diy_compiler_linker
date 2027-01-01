@@ -10,23 +10,31 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，多测试集覆盖轮：最小 `float`/`double` 类型声明与存储支持后）：
+当前基线（macos 分支，M6 标准头补充轮后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 26 | 26 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 27 | 27 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 214 | 3 | 1 | 2 | 0 |
-| `tinycc/tests/tests2` | 150 | 65 | 48 | 9 | 28 | 3 |
+| `tinycc/tests/tests2` | 150 | 69 | 39 | 11 | 31 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| **合计** | **497** | **406** | **51** | **10** | **30** | **3** |
+| **合计** | **498** | **411** | **42** | **12** | **33** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：`_Generic`（1：00219）、空结构体初始化/复合字面量初始化器（1：00216）；浮点用例已能通过声明/链接阶段，剩余为实际浮点运算/SSE ABI 与 `%f` 输出（00174 链接缺 `sin`、00175/00195 输出不匹配、00204 缺少左值）。
-- tinycc/tests2：输出不匹配（28，包含新增可编译但 ABI/输出或未实现浮点运算的用例）、缺少类型区分符（9：`inline`/`_Alignas`/`_Atomic`/`typeof` 等 C11/GNU 声明）、缺少标识符或常量（8，GNU 扩展/指定初始化器）、链接失败（9，其中多项为缺 `main` 的负向用例或平台专用模块）、找不到头文件（`pthread.h`/`setjmp.h`/`stdatomic.h` 等）。
+- tinycc/tests2：输出不匹配（31，包含可编译但 ABI/输出或未实现浮点运算的用例）、缺少类型区分符（11：`inline`/`_Alignas`/`_Atomic`/`typeof` 等 C11/GNU 声明）、缺少标识符或常量（7，GNU 扩展/指定初始化器）、链接失败（11，含缺 `main` 的负向用例、`__atomic_*` 等未实现内建）、其他编译错误（类型尺寸未知 4、VLA 未声明 2）。
 - wacc：全部 101 个 valid 用例通过，无失败。
 
-本轮修复（多测试集覆盖：最小 `float`/`double` 类型声明与存储）：
+本轮修复（M6 预处理器与标准头补充）：
+
+- 扩展内置标准头：修正 `stdint.h` 固定宽度整数类型宽度（`uint8_t`/`uint16_t`/`uint32_t`/`uint64_t`、`intptr_t`/`uintptr_t`、`size_t`/`ptrdiff_t` 等），补充 `limits.h`、`float.h`、`stdio.h`、`stdlib.h`、`string.h`、`ctype.h`、`math.h` 常用声明。
+- 新增最小内核/运行时头：`errno.h`（`__errno_location` 映射）、`setjmp.h`（200 字节 `jmp_buf`/`sigjmp_buf` 与 `__sigsetjmp` 映射）、`pthread.h`（ABI 尺寸结构体与线程/条件变量/互斥量声明）、`signal.h`、`semaphore.h`、`sys/mman.h`、`sys/types.h`、`sys/wait.h`、`sys/time.h`、`unistd.h` 与 `stdatomic.h` 最小宏定义。
+- 规避 `__align` 作为成员名触发编译器内部 `KW_ALIGN` 关键字的问题，头文件结构体成员改用 `__al`。
+- 新增回归 `tests/scc_suite/advanced/13_standard_headers.c`，覆盖固定宽度整数类型、ABI 缓冲区尺寸及常用宏；PE compile/link-only 回归 37/41（4 项既有 PE 限制不变）。
+- 影响：c-testsuite 保持 214/220（本任务为 M6 标准头轮，暂无新增 c-testsuite 通过）；TinyCC tests2 65→69（106_versym、114_bound_signal、115_bound_setjmp、116_bound_setjmp2 通过），多套件合计 406/497→411/498。
+
+此前修复（多测试集覆盖：最小 `float`/`double` 类型声明与存储）：
 
 - 词法与语法新增 `float`/`double` 类型区分符（含 `long double` 归入 8 字节 `double` 存储），`is_type_specifier` 与声明起始判断同步支持。
 - 类型系统与后端补充最小尺寸/存储：`float` 4 字节、`double` 8 字节，局部/全局初始化与结构体成员可正常分配和读写；尚未实现 SSE2 浮点运算、xmm 参数/返回 ABI 与 `%f` 可变参数传递（这些仍归 M10）。

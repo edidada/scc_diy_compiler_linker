@@ -22,7 +22,8 @@
 - M7/M8 数组声明符补充（常量维度中的 `&&`/`||`/`?:` 常量折叠与最小 VLA 声明解析）后：`209/220` 通过（00207 通过）；`FAIL_COMPILE=11`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
 - 多测试集覆盖轮（最小 `float`/`double` 类型声明与 4/8 字节存储，不含 SSE2 浮点运算）后：`214/220` 通过（00113、00119、00123、00140、00178 通过）；`FAIL_COMPILE=4`（脚本统计含链接）、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=2`（00175、00195）。
 - 剩余 6 个失败分类：实际浮点运算与 SSE ABI/`%f` 输出（4：00174 缺 `sin`、00175/00195 输出不匹配、00204 缺少左值）；`_Generic`（1：00219）；空结构体初始化与复合字面量初始化器（1：00216）。
-- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 36/40 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
+- M6 标准头补充（完整化内置 stdint/stddef/limits/float/setjmp/pthread/errno/signal/semaphore/sys 头）后：c-testsuite 仍为 `214/220` 通过；TinyCC tests2 由 `65/150` 提升至 `69/150`（新增 106_versym、114_bound_signal、115_bound_setjmp、116_bound_setjmp2 通过）；多套件合计 `406/497`→`411/498`（新增回归用例）。
+- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 37/41 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
 
 ## 里程碑
 
@@ -32,6 +33,7 @@
 - [x] 对象宏、函数宏、可变参数宏、`#`/`##`、递归抑制与 `#undef`。
 - [x] `#if/#ifdef/#ifndef/#elif/#else/#endif`、`defined`、常量表达式与 `#error/#line/#pragma`。
 - [x] 预定义宏 `__LINE__`/`__FILE__` 等。
+- [x] 最小标准头补齐固定宽度整数类型、`setjmp`/`pthread`/`semaphore` ABI 尺寸、`float.h`/`limits.h`/`errno.h`/`signal.h` 与 `sys/mman.h` 等声明（Linux ELF/TinyCC 头文件用例）。
 - [x] 预处理 token 级重扫：函数宏展开结果可与后续 `(` 跨边界再次展开（`CAT(A,B)(x)` 类），`##` 空参数/占位符 pasting 不再与后续 token 粘连；`#include` 头文件名不再被 token 空格拆开。
 - [x] 命名可变参数宏（`#define M(first, rest...)`）将 `rest` 正确绑定为全部可变实参，不再误占固定形参槽；内置剥离 GNU `__attribute__((...))` 以兼容属性语法（00210）。
 - 验收：当前预处理阶段失败为 0（不再有 `FAIL_PREPROCESSOR`）；总通过数 `93/220`，剩余失败为 M7-M10 的语法/类型/运行时缺口。
