@@ -2035,6 +2035,79 @@ void compound_statement(int *bsym, int *csym)
 	get_token();	
 }
 
+static int token_starts_statement(void)
+{
+	switch (token)
+	{
+	case TK_BEGIN:
+	case KW_IF:
+	case KW_RETURN:
+	case KW_BREAK:
+	case KW_CONTINUE:
+	case KW_FOR:
+	case KW_WHILE:
+	case KW_DO:
+	case KW_GOTO:
+	case KW_SWITCH:
+	case KW_CASE:
+	case KW_DEFAULT:
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* GNU statement expression: ({ ... })
+ * The value of the last expression statement is left on optop. */
+static void statement_expression(void)
+{
+	Symbol *s;
+	int has_value = 0;
+	s = (Symbol*)stack_get_top(&local_sym_stack);
+	syntax_state = SNTX_LF_HT;
+	syntax_level++;
+	get_token(); /* consume '{' */
+	while (token != TK_END && token != TK_EOF)
+	{
+		if (is_type_specifier(token))
+		{
+			external_declaration(SC_LOCAL);
+			continue;
+		}
+		if (token == TK_SEMICOLON)
+		{
+			get_token();
+			continue;
+		}
+		if (!token_starts_statement() &&
+		    !(token >= TK_IDENT && peek_next_token() == TK_COLON))
+		{
+			expression();
+			if (token == TK_SEMICOLON && peek_next_token() == TK_END)
+			{
+				get_token(); /* consume ';' */
+				has_value = 1;
+				break;
+			}
+			operand_pop();
+			if (token == TK_SEMICOLON)
+				get_token();
+			else
+				skip(TK_SEMICOLON);
+			continue;
+		}
+		statement(NULL, NULL);
+	}
+	if (!has_value)
+		operand_push(&int_type, SC_GLOBAL, 0);
+	sym_pop(&local_sym_stack, s);
+	syntax_state = SNTX_LF_HT;
+	if (token == TK_END)
+		get_token();
+	else
+		skip(TK_END);
+}
+
 /***********************************************************
  * 功能:	解析if语句
  * bsym:	break跳转位置
@@ -2783,7 +2856,12 @@ void primary_expression()
         break;
 	case TK_OPENPA:
 		get_token();
-		if (is_type_specifier(token))
+		if (token == TK_BEGIN)
+		{
+			statement_expression();
+			skip(TK_CLOSEPA);
+		}
+		else if (is_type_specifier(token))
 		{
 			Type ct;
 			type_specifier(&ct);

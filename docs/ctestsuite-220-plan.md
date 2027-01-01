@@ -17,8 +17,9 @@
 - 预处理器 token 级宏展开重写后：`202/220` 通过（00201、00202 通过）；`FAIL_COMPILE=18`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
 - 预处理器 M6 补充（GNU `__attribute__` 兼容展开与命名可变参数宏）后：`203/220` 通过（00210 通过）；`FAIL_COMPILE=17`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
 - M7/M8 声明符与临时槽补充后：`205/220` 通过（00209、00200 通过）；`FAIL_COMPILE=15`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
-- 剩余 15 个编译失败分类：浮点 `float/double`（9：00113/00119/00123/00140/00174/00175/00178/00195/00204）；GNU 扩展 语句表达式/`_Generic`（3：00213/00214/00219）；VLA（1：00207）；空结构体初始化与复合字面量初始化器（1：00216）；枚举位域（1：00218）。
-- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 32/36 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
+- 多测试集轮次（GNU 语句表达式、`__builtin_expect` 与内建预定义宏）后：`207/220` 通过（00213、00214 通过）；`FAIL_COMPILE=13`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
+- 剩余 13 个编译失败分类：浮点 `float/double`（9：00113/00119/00123/00140/00174/00175/00178/00195/00204）；`_Generic`（1：00219）；VLA（1：00207）；空结构体初始化与复合字面量初始化器（1：00216）；枚举位域（1：00218）。
+- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 33/37 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
 
 ## 里程碑
 
@@ -45,6 +46,7 @@
 ### M8 控制流与运算符补全
 - [x] `switch/case/default`、`goto/label`。
 - [x] 严格短路 `&&/||`、条件运算符 `?:`、逗号表达式完整语义。
+- [x] GNU 语句表达式 `({ ... })`、`__builtin_expect`/`__builtin_constant_p`、`_Bool` 与内建预定义宏（`__SIZE_TYPE__`、`__WCHAR_TYPE__`、`__INT_MAX__` 等），00213/00214 通过。
 - [x] 强制类型转换、指针与整数互转、字符转义/宽字符前缀。
 - [x] 指针算术、复合赋值和自增自减对指针/动态左值步长的完整语义。
 - 验收：对照 `single-exec` 中的控制流/运算符用例逐项通过。

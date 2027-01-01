@@ -148,6 +148,7 @@ class SuiteResult:
         self.skipped = 0
         self.reasons = Counter()
         self.examples = []
+        self.failures = []
 
     def fail(self, kind, case, reason):
         if kind == "compile":
@@ -159,6 +160,7 @@ class SuiteResult:
         elif kind == "output":
             self.output_fail += 1
         self.reasons[reason] += 1
+        self.failures.append({"case": case, "stage": kind, "reason": reason})
         if len(self.examples) < 8:
             self.examples.append((case, kind, reason))
 
@@ -174,6 +176,7 @@ class SuiteResult:
             "skipped": self.skipped,
             "top_reasons": self.reasons.most_common(6),
             "examples": self.examples,
+            "failures": self.failures,
         }
 
 
@@ -359,6 +362,8 @@ def main():
     ap.add_argument("--suites-dir", default="/tmp/scc_public_suites")
     ap.add_argument("--no-clone", action="store_true")
     ap.add_argument("--wacc-no-oracle", action="store_true")
+    ap.add_argument("--list-failures", action="store_true",
+                    help="在报告中列出每个失败用例的完整原因")
     ap.add_argument("--json", default=None, help="结果另存 JSON")
     args = ap.parse_args()
 
@@ -415,6 +420,10 @@ def main():
             print("examples:")
             for case, kind, reason in r.examples:
                 print("  [%s] %s: %s" % (kind, case, reason))
+        if args.list_failures and r.failures:
+            print("failures:")
+            for f in r.failures:
+                print("  [%s] %s: %s" % (f["stage"], f["case"], f["reason"]))
         print()
     total = sum(r.total for r in results)
     passed = sum(r.passed for r in results)

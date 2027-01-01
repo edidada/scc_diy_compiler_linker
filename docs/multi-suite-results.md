@@ -14,23 +14,25 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 22 | 22 | 0 | 0 | 0 | 0 |
-| `c-testsuite/tests/single-exec` | 220 | 205 | 15 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 55 | 75 | 7 | 13 | 3 |
+| `tests/scc_suite` | 23 | 23 | 0 | 0 | 0 | 0 |
+| `c-testsuite/tests/single-exec` | 220 | 207 | 13 | 0 | 0 | 0 |
+| `tinycc/tests/tests2` | 150 | 59 | 70 | 8 | 13 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| **合计** | **493** | **383** | **90** | **7** | **13** | **3** |
+| **合计** | **494** | **390** | **83** | **8** | **13** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
-- c-testsuite：缺少类型区分符/浮点类型（9，`float`/`double` 未实现）、GNU 扩展/初始化器（3，语句表达式/`_Generic` 等）、无效类型标识符（1）、临时槽耗尽（1）、抽象函数声明（1）、VLA（1）、空结构体初始化/复合字面量（1）、枚举位域（1）。
-- tinycc/tests2：缺少类型区分符（21，`inline`/`_Alignas`/`_Atomic`/`typeof` 等 C11/GNU 声明）、输出不匹配（13）、缺少标识符或常量（7）、缺少 `]`（5，VLA/复杂数组声明）、缺少 `,`（5，位域/复杂声明）、链接失败（7）。
+- c-testsuite：缺少类型区分符/浮点类型（9，`float`/`double` 未实现）、`_Generic`（1）、VLA（1）、空结构体初始化/复合字面量（1）、枚举位域（1）。
+- tinycc/tests2：缺少类型区分符（19，`float`/`inline`/`_Alignas`/`_Atomic`/`typeof` 等 C11/GNU 声明）、输出不匹配（13）、缺少 `]`（6，VLA/复杂数组声明）、链接失败（8，其中 6 个为缺 `main` 的负向用例或平台专用模块）、缺少 `,`（5，位域/复杂声明）、缺少标识符或常量（5，GNU 扩展/指定初始化器）、找不到头文件（`pthread.h`/`setjmp.h`/`threads.h`/`stdatomic.h` 等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
 
-本轮修复（M7/M8 声明符与临时槽）：
+本轮修复（GNU 语句表达式与内建宏）：
 
-- 解析抽象函数参数声明符：当 `(` 后紧跟 `)` 或类型说明符起始 token 时，将其作为函数参数列表后缀而不是分组声明符，支持 `int (int x)`、`int ()`、`int (int())` 等写法（00209 通过）。
-- 修复 ELF 后端临时槽泄漏：`operand_pop` 与 `operand_assign` 在 ELF 目标下同样释放 `Operand.slot`，函数内大量表达式不再耗尽 256 个临时槽（00200 通过，TinyCC +2）。
-- 新增回归：`tests/scc_suite/advanced/08_ctypes_declarators_slots.c`，覆盖抽象函数参数声明符、函数指针调用和 00200 同款宏展开临时槽压力。
+- 语法分析支持 GNU 语句表达式 `({ ... })`：在表达式位置解析复合语句块和局部声明，作用域退出时恢复局部符号栈，最后一个表达式语句的值保留在操作数栈上；无值或控制流结尾时以 `int` 0 作为占位值，支持标签/`goto`、`return` 和嵌套控制流。
+- 预处理器新增内建预定义宏：`__SIZE_TYPE__`、`__PTRDIFF_TYPE__`、`__WCHAR_TYPE__`、`__INT_MAX__`、`__LONG_MAX__`、`__LONG_LONG_MAX__`、`__SCHAR_MAX__`、`__SHRT_MAX__`、`__STDC__`、`__STDC_VERSION__`、`_Bool`、`__builtin_expect(x,y)`、`__builtin_constant_p(x)`、`__attribute(x)`、`__extension__`。
+- 新增回归：`tests/scc_suite/advanced/09_statement_expr_builtins.c`，覆盖语句表达式取值、标签跳转、`__builtin_expect`、`_Bool` 与 `__SIZE_TYPE__`。
+- 完善 `scripts/run_multi_suite.py`：JSON 输出增加每个用例的完整失败明细 `failures`，新增 `--list-failures` 输出全部失败原因。
+- 影响：c-testsuite 205→207（00213、00214 通过），TinyCC tests2 55→59（87_dead_code、88_codeopt、89_nocode_wanted、103_implicit_memmove 通过），总计 383→390。
 
 此前修复：
 

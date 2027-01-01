@@ -781,7 +781,22 @@ FILE *preprocess_open(const char *fname){
     define_macro("__LP64__ 1", 1, "<builtin>");
     define_macro("__x86_64__ 1", 1, "<builtin>");
     define_macro("__linux__ 1", 1, "<builtin>");
+    define_macro("__STDC__ 1", 1, "<builtin>");
+    define_macro("__STDC_VERSION__ 199901L", 1, "<builtin>");
+    define_macro("__SIZE_TYPE__ long", 1, "<builtin>");
+    define_macro("__PTRDIFF_TYPE__ long", 1, "<builtin>");
+    define_macro("__WCHAR_TYPE__ int", 1, "<builtin>");
+    define_macro("__INT_MAX__ 2147483647", 1, "<builtin>");
+    define_macro("__LONG_MAX__ 9223372036854775807L", 1, "<builtin>");
+    define_macro("__LONG_LONG_MAX__ 9223372036854775807LL", 1, "<builtin>");
+    define_macro("__SCHAR_MAX__ 127", 1, "<builtin>");
+    define_macro("__SHRT_MAX__ 32767", 1, "<builtin>");
+    define_macro("_Bool int", 1, "<builtin>");
+    define_macro("__builtin_expect(x,y) (x)", 1, "<builtin>");
+    define_macro("__builtin_constant_p(x) 0", 1, "<builtin>");
     define_macro("__attribute__(x)", 1, "<builtin>");
+    define_macro("__attribute(x)", 1, "<builtin>");
+    define_macro("__extension__", 1, "<builtin>");
     raw=read_all(fname);
     if(!raw){ printf("cannot open SC source file"); return NULL; }
     char *clean=clean_source(raw); free(raw);
