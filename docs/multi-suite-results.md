@@ -10,23 +10,35 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，M7/M8 typeof 与不完整数组轮后）：
+当前基线（macos 分支，多测试集浮点字面量/sizeof/条件提升轮后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 45 | 45 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 46 | 46 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
 | `tinycc/tests/tests2` | 150 | 100 | 28 | 9 | 13 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| **合计** | **516** | **466** | **28** | **9** | **13** | **3** |
+| `chibicc/test` | 41 | 8 | 21 | 3 | 9 | 0 |
+| **合计** | **558** | **475** | **49** | **12** | **22** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
 - tinycc/tests2：输出不匹配（13，剩余为 `cleanup`/构造器/backtrace/VLA 重用/位域提升等真实差异）、缺少类型区分符（8：`inline`/`_Alignas`/`_Atomic`/`__thread` 等 C11/GNU 声明）、链接失败（9，其中 7 项为缺 `main` 的负向/驱动类用例）、缺少标识符或常量（4）、未声明 `'n'`（2，VLA 参数作用域/类型）、`asm`/`__asm__` 未声明（2）、缺少分号（2）、其余编译/类型错误若干（含 `__FUNCTION__`、computed goto/label、别名、复合字面量、`typeof_unqual` 等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
+- chibicc/test：41 项通过 8 项（`complit.c`、`enum.c`、`generic.c`、`sizeof.c`、`struct.c`、`typeof.c`、`union.c`、`usualconv.c`）；编译失败 21（`_Alignas`/`inline`/`_Thread_local`/`_Noreturn`、`:?` GNU 省略中间值、`__builtin_offsetof`/`__builtin_types_compatible_p`、`__DATE__`、`# 200` 行标记等），链接失败 3（`alloca` 与原子库符号），运行失败 9（位域布局、`_Bool` 语义、语句表达式 `sizeof` 副作用、VLA、可变参数等）。
 
-本轮修复（M7/M8 类型与声明：`typeof`、不完整数组与 typedef 数组复合字面量）：
+本轮修复（多测试集覆盖：浮点后缀、`sizeof` 类型、条件运算符整型提升与块作用域声明）：
+
+- 词法 `parse_num()` 将没有小数点/指数但有 `f`/`F` 后缀的十进制整数式常量（如 `100f`、`8f`）识别为浮点常量；修复 chibicc `generic.c` 的 `_Generic(100f, ...)` 及 `sizeof.c` 的 `sizeof(1f+2)` 等解析，同时保持普通整型字面量不变。
+- 条件运算符在保存结果类型前对 `char`/`short` 分支做整型提升，使 `sizeof(1?(short)2:(char)3)==4`；修复 chibicc `sizeof.c`。
+- `sizeof` 表达式结果类型由 `int` 改为无符号长整型（`size_t`），使 `sizeof(char)<<31>>31` 使用逻辑右移得到 1；修复 chibicc `sizeof.c`。
+- 块作用域函数声明与 `extern` 声明现在会在局部符号栈创建隐藏同名局部变量的符号：`int f(int);` 在块内可正确按函数调用，`extern int gi;` 在块内引用全局变量并能写回全局对象；修复 TinyCC `129_scopes.c` 前 125 行的作用域问题（该用例后续仍因 `__asm__` 符号别名阻塞）。
+- 扩展 `scripts/run_multi_suite.py` 接入第三个额外公开测试集 `chibicc/test`（`test/*.c` 与 `test/common` 运行辅助文件均由 SCC 编译，系统 `cc` 仅负责链接），并纳入 JSON/高频原因统计。
+- 新增回归 `tests/scc_suite/advanced/31_multi_suite_literals_scope.c`，覆盖 `100f`、条件运算符提升、`sizeof` 无符号位移、块作用域函数与 `extern` 隐藏局部变量；PE 后端编译/链接回归通过。
+- 影响：c-testsuite 保持 220/220；`tests/scc_suite` 45→46；TinyCC 保持 100/150；wacc 保持 101/101；chibicc 新增 `8/41`（其中 `generic.c`、`sizeof.c` 由本轮修复通过）；多套件合计 466/516→475/558；PE `run_scc_suite.sh` 55/59→56/60（4 项既有 PE 限制不变）。
+
+此前修复（M7/M8 类型与声明：`typeof`、不完整数组与 typedef 数组复合字面量）：
 
 - 新增 `typeof`/`__typeof__`/`__typeof` 关键字与类型区分符解析，支持 `typeof(type-name)` 与 `typeof(expression)`，保留顶层 `const`/`volatile`/`restrict` 以及数组、函数类型。
 - 修正不完整数组暂定定义（`int tints[];`）的存储分配：后端按单个元素保留存储，同时保留声明中的不完整数组类型供后续 `typeof` 使用。

@@ -10,6 +10,7 @@
     - c-testsuite tests/single-exec
     - TinyCC tests/tests2
     - write_a_c_compiler stage_*/valid
+    - chibicc test/*.c（test/common 运行辅助文件也由 SCC 编译）
 
 说明:
     SCC 只负责把 C 源码编译成目标文件（scc -o x.o -c x.c）；
@@ -372,6 +373,28 @@ def suite_wacc(base, scc, work, use_oracle=True):
     return r
 
 
+def suite_chibicc(base, scc, work):
+    """chibicc 单文件回归：每个 test/*.c 与 test/common 运行辅助文件链接。"""
+    r = SuiteResult("chibicc/test")
+    root = base / "test"
+    common = root / "common"
+    if not root.exists() or not common.exists():
+        r.skipped = 1
+        return r
+    common_src = work / "chibicc_common.c"
+    shutil.copyfile(common, common_src)
+    for src in sorted(root.glob("*.c")):
+        r.total += 1
+        st, kind, reason = run_positive_case(
+            scc, work, "chibicc_" + src.stem, src,
+            extra_objs=[common_src])
+        if st == "pass":
+            r.passed += 1
+        else:
+            r.fail(st, src.name, (kind + ": " if kind else "") + reason)
+    return r
+
+
 def contract_suite_negative(base, scc, work):
     """wacc 的 invalid 用例：如果希望更贴近原套件可开启，本轮统计 valid 为主。"""
     return None
@@ -414,6 +437,8 @@ def main():
                     suites_dir / "tinycc", branch="mob")
         ensure_repo("https://github.com/nlsandler/write_a_c_compiler.git",
                     suites_dir / "wacc")
+        ensure_repo("https://github.com/rui314/chibicc.git",
+                    suites_dir / "chibicc")
 
     results = []
     results.append(suite_repo_scc(repo, scc, work))
@@ -426,6 +451,9 @@ def main():
     wacc = suites_dir / "wacc"
     if wacc.exists():
         results.append(suite_wacc(wacc, scc, work, use_oracle=not args.wacc_no_oracle))
+    chibicc = suites_dir / "chibicc"
+    if chibicc.exists():
+        results.append(suite_chibicc(chibicc, scc, work))
 
     print("SCC: %s" % scc)
     print("平台: %s (%s)" % (sys.platform, "ELF64" if sys.platform.startswith("linux") else "原生"))

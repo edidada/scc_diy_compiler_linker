@@ -549,15 +549,39 @@ void external_declaration(int l)
 			else if ((type.t & T_BTYPE) == T_FUNC)
 			{
 				existing = sym_search(v);
-				if (existing == NULL)
+				if (existing == NULL ||
+				    ((existing->type.t & T_BTYPE) != T_FUNC &&
+				     (existing->r & SC_VALMASK) == SC_LOCAL))
 					sym_push(v, &type, SC_GLOBAL | SC_SYM, 0);
 				else if ((existing->type.t & T_BTYPE) == T_FUNC)
 					existing->type = type;
+				else
+					sym_push(v, &type, SC_GLOBAL | SC_SYM, 0);
 			}
 			else if (is_extern)
 			{
 				existing = sym_search(v);
-				if (existing == NULL)
+				if (l == SC_LOCAL)
+				{
+					Symbol *gs = existing;
+					while (gs && (gs->r & SC_VALMASK) != SC_GLOBAL)
+						gs = gs->prev_tok;
+					if (gs)
+					{
+						/* 块作用域 extern 声明隐藏同名局部变量，引用全局对象 */
+						sym_push(v, &gs->type, gs->r, gs->c);
+					}
+					else
+					{
+						int er = SC_GLOBAL | SC_SYM;
+						if (!(type.t & T_ARRAY))
+							er |= SC_LVAL;
+						sym = sym_push(v, &type, er, 0);
+						sym->is_undef = 1;
+						coffsym_add_update(sym, 0, IMAGE_SYM_UNDEFINED, 0, IMAGE_SYM_CLASS_EXTERNAL);
+					}
+				}
+				else if (existing == NULL)
 				{
 					int er = SC_GLOBAL | SC_SYM;
 					if (!(type.t & T_ARRAY))
@@ -3520,6 +3544,10 @@ void conditional_expression()
         ptype.t = T_PTR;
         mk_pointer(&ptype);
         result = ptype;
+    } else if ((result.t & T_BTYPE) == T_CHAR ||
+               (result.t & T_BTYPE) == T_SHORT) {
+        /* 条件运算符对 char/short 分支做整型提升 */
+        result.t = T_INT;
     }
     allocate_storage(&result, SC_LOCAL, 0, 0, &addr);
     operand_push(&result, SC_LOCAL | SC_LVAL, addr);
@@ -3904,7 +3932,11 @@ void sizeof_expression()
 	if (size < 0)
 		error("sizeof计算类型尺寸失败");
 	(void)is_type;
-	operand_push(&int_type, SC_GLOBAL, size);	
+	{
+		Type size_type = int_type;
+		size_type.t = T_LONG | T_QUNSIGNED;
+		operand_push(&size_type, SC_GLOBAL, size);
+	}
 }
 
 /***********************************************************

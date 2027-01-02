@@ -294,6 +294,8 @@ static void parse_num_common(int leading_dot)
 					getch();
 				}
 			}
+			if (!is_float && (ch == 'f' || ch == 'F'))
+				is_float = 1;
 			if (is_float)
 			{
 				if (ch == 'f' || ch == 'F')
