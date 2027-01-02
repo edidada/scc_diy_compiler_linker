@@ -185,6 +185,7 @@ void coffsym_add_update(Symbol *s, int val, int sec_index,
 		cfsym = &((CoffSym *)sec_symtab->data)[s->c];
         cfsym->Value = val;
         cfsym->Section = sec_index;
+        cfsym->StorageClass = StorageClass;
 	}
 }
 

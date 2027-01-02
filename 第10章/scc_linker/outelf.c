@@ -146,7 +146,7 @@ int elf_output_object(char *filename)
     const unsigned int sec_align[11] = {
         0, 16, 16, 8, 8, 8, 8, 8, 8, 1, 1
     };
-    int nsrc, i, j, nglob = 0, nsyms = 0;
+    int nsrc, i, j, nglob = 0, nsyms = 0, nlocal_syms = 0;
     CoffSym *cfsyms;
     char *strtab;
     unsigned char *shstr = NULL;
@@ -185,35 +185,52 @@ int elf_output_object(char *filename)
         syms[nsyms].value = 0;
         nsyms++;
     }
-    /* 再收集所有全局/外部符号 */
-    for (i = 1; i < nsrc; i++) {
-        CoffSym *cs = &cfsyms[i];
-        const char *name = strtab + cs->Name;
-        int out_sec = 0;
-        if (!name || !name[0] || name[0] == '.')
-            continue;
-        if (cs->StorageClass == IMAGE_SYM_CLASS_NULL)
-            continue;
-        if (cs->Section > 0) {
-            out_sec = elf_sec_for_coff(cs->Section);
-            if (!out_sec)
-                continue;
-        } else if (cs->Section == IMAGE_SYM_UNDEFINED) {
-            if (cs->StorageClass != IMAGE_SYM_CLASS_EXTERNAL)
-                continue;
-            out_sec = 0;
-        } else {
-            continue;
+    /* 再收集符号：STB_LOCAL 必须排在 STB_GLOBAL 前 */
+    {
+        int pass;
+        nlocal_syms = nsyms;
+        for (pass = 0; pass < 2; pass++) {
+            for (i = 1; i < nsrc; i++) {
+                CoffSym *cs = &cfsyms[i];
+                const char *name = strtab + cs->Name;
+                int out_sec = 0;
+                int is_local;
+                if (!name || !name[0] || name[0] == '.')
+                    continue;
+                if (cs->StorageClass == IMAGE_SYM_CLASS_NULL)
+                    continue;
+                is_local = (cs->StorageClass == IMAGE_SYM_CLASS_STATIC) &&
+                           cs->Section > 0;
+                if (is_local != (pass == 0))
+                    continue;
+                if (cs->Section > 0) {
+                    out_sec = elf_sec_for_coff(cs->Section);
+                    if (!out_sec)
+                        continue;
+                } else if (cs->Section == IMAGE_SYM_UNDEFINED) {
+                    if (cs->StorageClass != IMAGE_SYM_CLASS_EXTERNAL)
+                        continue;
+                    out_sec = 0;
+                } else {
+                    continue;
+                }
+                sym_map[i] = nsyms;
+                syms[nsyms].src_idx = i;
+                {
+                    unsigned int bind = is_local ? 0u :
+                        ((cs->StorageClass == IMAGE_SYM_CLASS_WEAK_EXTERNAL) ? 2u : 1u);
+                    syms[nsyms].info = (unsigned char)((bind << 4) |
+                                      (cs->Type == CST_FUNC ? 2u : 1u));
+                }
+                syms[nsyms].shndx = (unsigned short)out_sec;
+                syms[nsyms].value = out_sec ? (unsigned long long)cs->Value : 0;
+                nsyms++;
+                if (is_local)
+                    nlocal_syms++;
+                if (out_sec == 0)
+                    nglob++;
+            }
         }
-        sym_map[i] = nsyms;
-        syms[nsyms].src_idx = i;
-        syms[nsyms].info = (unsigned char)((1u << 4) |
-                          (cs->Type == CST_FUNC ? 2u : 1u)); /* GLOBAL | FUNC/OBJECT */
-        syms[nsyms].shndx = (unsigned short)out_sec;
-        syms[nsyms].value = out_sec ? (unsigned long long)cs->Value : 0;
-        nsyms++;
-        if (out_sec == 0)
-            nglob++;
     }
     /* 字符串表 */
     {
@@ -403,7 +420,7 @@ int elf_output_object(char *filename)
         } else if (i == 8) {
             so = symtab_off; ss = (unsigned long long)nsyms * 24;
             link = 9;
-            info = 5; /* 前 5 个为 local：null + 4 个节符号 */
+            info = (unsigned int)nlocal_syms;
             entsize = 24;
         } else if (i == 9) {
             so = str_off; ss = (unsigned long long)strpos;

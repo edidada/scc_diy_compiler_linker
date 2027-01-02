@@ -364,7 +364,7 @@ void struct_member_alignment(int *force_align);
 void direct_declarator(Type *type,int *v,int func_call);
 void direct_declarator_postfix(Type *type,int func_call);
 void parameter_type_list(Type *type,int func_call);
-void funcbody(Symbol *sym);
+void funcbody(Symbol *sym, int is_static);
 void statement(int *bsym, int *csym);
 void compound_statement(int *bsym, int *csym);
 int is_type_specifier(int v);

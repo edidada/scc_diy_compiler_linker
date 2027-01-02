@@ -60,6 +60,7 @@ typedef void *HANDLE;
 #define IMAGE_SYM_CLASS_NULL             0
 #define IMAGE_SYM_CLASS_EXTERNAL         2
 #define IMAGE_SYM_CLASS_STATIC           3
+#define IMAGE_SYM_CLASS_WEAK_EXTERNAL    105
 
 #define IMAGE_REL_I386_DIR32             0x0006
 #define IMAGE_REL_I386_REL32             0x0014

@@ -582,7 +582,7 @@ void external_declaration(int l)
 			else
 				sym = func_sym_push(v, &type);
 			sym->r = SC_SYM | SC_GLOBAL;
-			funcbody(sym);
+			funcbody(sym, is_static);
 			break;
 		}
 		else
@@ -689,11 +689,18 @@ void external_declaration(int l)
 				{
 					if (has_init || existing->is_undef)
 					{
+						short sclass = IMAGE_SYM_CLASS_EXTERNAL;
+#if defined(SCC_TARGET_ELF)
+						if (is_static)
+							sclass = IMAGE_SYM_CLASS_STATIC;
+						else if (!has_init)
+							sclass = IMAGE_SYM_CLASS_WEAK_EXTERNAL;
+#endif
 						sec = allocate_storage(&type, r, has_init, v, &addr);
 						existing->type = type;
 						existing->r = r | SC_SYM;
 						existing->is_undef = 0;
-						coffsym_add_update(existing, addr, sec->index, 0, IMAGE_SYM_CLASS_EXTERNAL);
+						coffsym_add_update(existing, addr, sec->index, 0, sclass);
 						if (has_init)
 							initializer(&type, addr, sec);
 					}
@@ -703,7 +710,16 @@ void external_declaration(int l)
 					sec = allocate_storage(&type, r, has_init, v, &addr); 
 					sym = var_sym_put(&type, r, v, addr);
 					if (l == SC_GLOBAL)
-						coffsym_add_update(sym, addr, sec->index, 0, IMAGE_SYM_CLASS_EXTERNAL); 
+					{
+						short sclass = IMAGE_SYM_CLASS_EXTERNAL;
+#if defined(SCC_TARGET_ELF)
+						if (is_static)
+							sclass = IMAGE_SYM_CLASS_STATIC;
+						else if (!has_init)
+							sclass = IMAGE_SYM_CLASS_WEAK_EXTERNAL;
+#endif
+						coffsym_add_update(sym, addr, sec->index, 0, sclass);
+					}
 					if (has_init)
 						initializer(&type, addr, sec);
 				}
@@ -3917,8 +3933,15 @@ static void switch_statement(int *bsym, int *csym)
 static char current_function_name[512];
 static int in_function_body;
 
-void funcbody(Symbol *sym)
+void funcbody(Symbol *sym, int is_static)
 {
+	short fclass = IMAGE_SYM_CLASS_EXTERNAL;
+#if defined(SCC_TARGET_ELF)
+	if (is_static)
+		fclass = IMAGE_SYM_CLASS_STATIC;
+#else
+	(void)is_static;
+#endif
 	const char *fn = get_tkstr(sym->v);
 	if (fn)
 	{
@@ -3929,7 +3952,7 @@ void funcbody(Symbol *sym)
 		current_function_name[0] = 0;
 	in_function_body = 1;
 	ind = sec_text->data_offset;
-    coffsym_add_update(sym, ind, sec_text->index,CST_FUNC,IMAGE_SYM_CLASS_EXTERNAL);
+    coffsym_add_update(sym, ind, sec_text->index, CST_FUNC, fclass);
 	/* 放一匿名符号在局部符号表中 */
     sym_direct_push(&local_sym_stack, SC_ANOM, &int_type, 0);
 	reset_func_labels();
@@ -4073,7 +4096,10 @@ void compound_statement(int *bsym, int *csym)
 	get_token();
 	while (token != TK_END) 
 	{		
-		if (is_type_specifier(token))
+		/* 标签与 typedef 名称属于独立命名空间，`typedef int foo; foo:;` 必须按标签解析 */
+		if (token >= TK_IDENT && peek_next_token() == TK_COLON)
+			statement(bsym, csym);
+		else if (is_type_specifier(token))
 			external_declaration(SC_LOCAL);
 		else
 			statement(bsym, csym);
@@ -4117,7 +4143,7 @@ static void statement_expression(void)
 	get_token(); /* consume '{' */
 	while (token != TK_END && token != TK_EOF)
 	{
-		if (is_type_specifier(token))
+		if (!(token >= TK_IDENT && peek_next_token() == TK_COLON) && is_type_specifier(token))
 		{
 			external_declaration(SC_LOCAL);
 			continue;
