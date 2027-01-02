@@ -377,3 +377,11 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 - `scripts/run_multi_suite.py` 的 `run_positive_case` 增加运行目录参数；`46_grep` 按 TinyCC `tests2/Makefile` 传入正则参数与 `46_grep.c` 并在 `tests2` 根目录运行，`31_args` 原参数保留；`run_cwd` 不改变其他用例行为。
 - 新增回归 `tests/scc_suite/advanced/55_long_double_x87.c`，覆盖 x87 算术、比较、条件、零值、转换、形参转换、赋值与复合赋值；PE 下通过 `__SCC_PE__` 仅输出 `ok`，避免依赖 x87 代码。
 - 影响：TinyCC tests2 `105→107/150`（`22_floating_point.c`、`46_grep.c` 由输出失败转为通过；剩余 `compile_fail=16`、`link_fail=13`、`runtime_fail=1`、`output_fail=13`、`skipped=3`），chibicc `28/41`、wacc `101/101`、c-testsuite `220/220`、tests/scc_suite `69→70/70`，多套件合计 `523/581→526/582`（90.4%）；PE `run_scc_suite.sh` `79/83→80/84`（4 项既有 PE 限制不变）。
+
+本轮修复（M6 标准头：Darwin `stdio` 流符号与外部数据绑定）：
+
+- 内置 `stdio.h` 在 `__SCC_MACHO__` 下声明 `__stdinp`/`__stdoutp`/`__stderrp` 并将 `stdin`/`stdout`/`stderr` 映射到对应 Darwin libc 符号；Linux ELF 与 Windows PE 继续使用原 `stdin`/`stdout`/`stderr` 声明，不改变既有链接行为。
+- Mach-O 完整可执行文件生成外部数据地址时优先使用 `GOTPCREL` 与 dyld GOT bind（支持 addend 调整），并在 `__data` 中为未定义外部函数/数据的全局指针初始化器生成 dyld bind，替代原先的未定义 ABS64 报错；目标文件模式与 ELF/PE 后端保持原逻辑。
+- 修复 macOS c-testsuite `00189` 的 `_stdout` 未定义链接失败与外部函数指针 `fprintf` 数据重定位失败，使 macOS 严格门禁达到 `220/220`。
+- 新增回归 `tests/scc_suite/advanced/56_stdio_streams.c`，在 ELF/Mach-O 下检查流指针非空，通过全局外部函数指针 `scc_fprintf_ptr` 向 `stdout` 输出，PE 下仅验证编译/链接；PE `run_scc_suite.sh` `80/84→81/85`（4 项既有 PE 限制不变）。
+- 影响：tests/scc_suite `70→71/71`，多套件合计 `526/582→527/583`（90.4%）；c-testsuite ELF/macOS 均保持 `220/220`，TinyCC `107/150`、wacc `101/101`、chibicc `28/41` 不变。

@@ -732,7 +732,9 @@ int macho_output_file(char *filename)
     /* 生成 dyld non-lazy bind opcode 流 */
     bind_size = 0;
     if (got_count > 0) {
-        bindbuf = (unsigned char *)mallocz(nsyms * 512 + 64);
+        int nrel = (sec_rel && sec_rel->data_offset > 0)
+                 ? sec_rel->data_offset / (int)sizeof(CoffReloc) : 0;
+        bindbuf = (unsigned char *)mallocz((nsyms + nrel + 4) * 512 + 64);
         p = bindbuf;
         for (i = 0; i < nsyms; i++) {
             if (got_index && got_index[i] > 0) {
@@ -758,6 +760,38 @@ int macho_output_file(char *filename)
                 *p++ = 0x70 | 2; /* SET_SEGMENT_AND_OFFSET_ULEB, __DATA index 2 */
                 p += append_uleb(p, seg_off);
                 *p++ = 0x90;     /* DO_BIND */
+            }
+        }
+        /* 全局指针初始化器指向外部函数/数据时，直接绑定 __data 中的字段 */
+        if (sec_rel && sec_rel->data_offset > 0) {
+            CoffReloc *rel = (CoffReloc *)sec_rel->data;
+            CoffReloc *rel_end = (CoffReloc *)(sec_rel->data + sec_rel->data_offset);
+            for (; rel < rel_end; rel++) {
+                CoffSym *s;
+                char *name;
+                if (rel->type != SCC_RELOC_ABS64 ||
+                    rel->section != sec_data->index || rel->addend != 0)
+                    continue;
+                if ((int)rel->cfsym < 0 || (int)rel->cfsym >= nsyms)
+                    continue;
+                s = &((CoffSym *)sec_symtab->data)[rel->cfsym];
+                if (s->Section != IMAGE_SYM_UNDEFINED ||
+                    s->StorageClass != IMAGE_SYM_CLASS_EXTERNAL)
+                    continue;
+                name = sec_symtab->link->data + s->Name;
+                if (!name || !name[0] || name[0] == '.' ||
+                    strcmp(name, "__getmainargs") == 0)
+                    continue;
+                *p++ = 0x10 | 1;
+                *p++ = 0x40;
+                *p++ = '_';
+                while (*name)
+                    *p++ = (unsigned char)*name++;
+                *p++ = 0;
+                *p++ = 0x50 | 1;
+                *p++ = 0x70 | 2;
+                p += append_uleb(p, (unsigned int)rel->offset);
+                *p++ = 0x90;
             }
         }
         *p++ = 0x00; /* DONE */
@@ -999,9 +1033,14 @@ int macho_output_file(char *filename)
                 }
             } else if (rel->section == sec_data->index) {
                 if (rel->type == SCC_RELOC_ABS64) {
-                    if (!defined)
+                    if (!defined) {
+                        if (rel->addend == 0 &&
+                            s->Section == IMAGE_SYM_UNDEFINED &&
+                            s->StorageClass == IMAGE_SYM_CLASS_EXTERNAL)
+                            continue; /* 由 dyld bind 填充 */
                         error("Mach-O 输出：未定义的数据符号 %s",
                               (char *)sec_symtab->link->data + s->Name);
+                    }
                     patch_reloc64(filebuf, data_fileoff + rel->offset, sym_addr + rel->addend);
                 }
             } else if (rel->section == sec_rdata->index) {

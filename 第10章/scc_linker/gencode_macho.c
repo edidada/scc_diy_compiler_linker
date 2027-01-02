@@ -202,6 +202,9 @@ static void emit_mov_imm64(int reg, unsigned long long val)
     emit_u64(val);
 }
 
+static CoffSym *find_csym_for_symbol(Symbol *s);
+static void emit_add_imm(int reg, int imm);
+
 static void emit_mov_imm64_reloc(int reg, Symbol *sym, int addend)
 {
     int start = ind;
@@ -212,6 +215,28 @@ static void emit_mov_imm64_reloc(int reg, Symbol *sym, int addend)
     emit_u64(0);
     if (sym)
         coffreloc_add_addend(sec_text, sym, field, SCC_RELOC_ABS64, addend);
+}
+
+/* Load the address of a symbol.  External data in a Mach-O executable must
+ * come through a dyld-bound GOT slot, like external function calls. */
+static void emit_symbol_addr(int reg, Symbol *sym, int addend)
+{
+    if (sym && output_type != OUTPUT_OBJ) {
+        CoffSym *cs = find_csym_for_symbol(sym);
+        if (!cs || cs->Section == IMAGE_SYM_UNDEFINED) {
+            int field;
+            emit_rex(1, reg, 0, 0);
+            emit_byte(0x8B);
+            emit_byte((unsigned char)(0x05 | ((reg & 7) << 3)));
+            field = ind;
+            emit_u32(0);
+            coffreloc_add_addend(sec_text, sym, field, SCC_RELOC_GOTPCREL, 0);
+            if (addend)
+                emit_add_imm(reg, addend);
+            return;
+        }
+    }
+    emit_mov_imm64_reloc(reg, sym, addend);
 }
 
 static void emit_lea(int reg, int base, int disp)
@@ -832,7 +857,7 @@ static void emit_get_addr_to_reg(Operand *opd, int reg)
     }
     if (v == SC_GLOBAL) {
         if (opd->r & SC_SYM) {
-            emit_mov_imm64_reloc(reg, opd->sym, opd->value);
+            emit_symbol_addr(reg, opd->sym, opd->value);
         } else {
             emit_mov_imm64(reg, (unsigned long long)(long long)opd->value);
         }
@@ -863,7 +888,7 @@ static void emit_get_value_to_reg(Operand *opd, int reg)
     }
     if (v == SC_GLOBAL) {
         if (opd->r & SC_SYM) {
-            emit_mov_imm64_reloc(reg, opd->sym, opd->value);
+            emit_symbol_addr(reg, opd->sym, opd->value);
         } else {
             emit_mov_imm64(reg, (unsigned long long)(long long)opd->value);
         }

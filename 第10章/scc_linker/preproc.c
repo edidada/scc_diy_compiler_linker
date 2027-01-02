@@ -873,7 +873,12 @@ static const char *builtin_header(const char *name){
         "char *fgets(char *s, int n, FILE *f);\nint feof(FILE *f);\nint ferror(FILE *f);\n"
         "void rewind(FILE *f);\nint fseek(FILE *f, long off, int whence);\n"
         "void perror(const char *s);\nint remove(const char *p);\nint rename(const char *a, const char *b);\n"
-        "extern FILE *stdin;\nextern FILE *stdout;\nextern FILE *stderr;\n";
+        "#if defined(__SCC_MACHO__)\n"
+        "extern FILE *__stdinp;\nextern FILE *__stdoutp;\nextern FILE *__stderrp;\n"
+        "#define stdin __stdinp\n#define stdout __stdoutp\n#define stderr __stderrp\n"
+        "#else\n"
+        "extern FILE *stdin;\nextern FILE *stdout;\nextern FILE *stderr;\n"
+        "#endif\n";
     if(!strcmp(name,"stdlib.h")) return
         "#define NULL 0\n#define EXIT_SUCCESS 0\n#define EXIT_FAILURE 1\n"
         "#define RAND_MAX 2147483647\n"
