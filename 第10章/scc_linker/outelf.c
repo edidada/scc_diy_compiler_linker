@@ -143,7 +143,7 @@ int elf_output_object(char *filename)
         0ULL, 0x6ULL, 0x2ULL, 0x3ULL, 0x3ULL,
         0x40ULL, 0x40ULL, 0x40ULL, 0ULL, 0ULL, 0ULL
     };
-    const unsigned int sec_align[11] = {
+    unsigned int sec_align[11] = {
         0, 16, 16, 8, 8, 8, 8, 8, 8, 1, 1
     };
     int nsrc, i, j, nglob = 0, nsyms = 0, nlocal_syms = 0;
@@ -326,11 +326,15 @@ int elf_output_object(char *filename)
     rodata_size = sec_rdata->data_offset;
     data_size = sec_data->data_offset;
     bss_size = sec_bss->data_offset;
+    if (sec_text->align > (int)sec_align[1]) sec_align[1] = sec_text->align;
+    if (sec_rdata->align > (int)sec_align[2]) sec_align[2] = sec_rdata->align;
+    if (sec_data->align > (int)sec_align[3]) sec_align[3] = sec_data->align;
+    if (sec_bss->align > (int)sec_align[4]) sec_align[4] = sec_bss->align;
 
     off = 64; /* ELF header */
-    text_off = off; off = e_align(off + text_size, 16);
-    rodata_off = off; off = e_align(off + rodata_size, 16);
-    data_off = off; off = e_align(off + data_size, 8);
+    text_off = e_align(off, sec_align[1]); off = e_align(text_off + text_size, 16);
+    rodata_off = e_align(off, sec_align[2]); off = e_align(rodata_off + rodata_size, 16);
+    data_off = e_align(off, sec_align[3]); off = e_align(data_off + data_size, 8);
     for (i = 1; i <= 3; i++) {
         rela_off[i] = 0;
         if (rv[i].count) {
@@ -409,7 +413,7 @@ int elf_output_object(char *filename)
         if (i == 1) { so = text_off; ss = text_size; }
         else if (i == 2) { so = rodata_off; ss = rodata_size; }
         else if (i == 3) { so = data_off; ss = data_size; }
-        else if (i == 4) { so = e_align(data_off + data_size, 8); ss = bss_size; }
+        else if (i == 4) { so = e_align(data_off + data_size, sec_align[4]); ss = bss_size; }
         else if (i >= 5 && i <= 7) {
             int ri = i - 4;
             if (rv[ri].count) { so = rela_off[ri]; ss = (unsigned long long)rv[ri].count * 24; }

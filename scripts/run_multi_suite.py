@@ -180,22 +180,32 @@ class SuiteResult:
         }
 
 
+def _tinycc_canon(data, drop_diagnostics=False):
+    text = data.decode("utf-8", "replace").replace("\r\n", "\n")
+    lines = []
+    for line in text.splitlines():
+        if drop_diagnostics and re.match(r"^[^\s]+\.c:\d+: (warning|error):", line):
+            continue
+        line = re.sub(r"[ \t\f\v]+", " ", line).strip()
+        lines.append(line)
+    while lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
 def tinycc_output_equal(got_bytes, exp_bytes):
     """按 TinyCC tests2 自身的 diff -Nbu 规则比较输出。
 
     GNU diff -b 忽略空白数量差异（包括行尾空格差异以及末尾缺少换行），
     但不是忽略所有空白，因此先把连续横向空白折叠成一个空格再逐行比较。
     """
-    def canon(data):
-        text = data.decode("utf-8", "replace").replace("\r\n", "\n")
-        lines = []
-        for line in text.splitlines():
-            line = re.sub(r"[ \t\f\v]+", " ", line).strip()
-            lines.append(line)
-        while lines and lines[-1] == "":
-            lines.pop()
-        return lines
-    return canon(got_bytes) == canon(exp_bytes)
+    return _tinycc_canon(got_bytes) == _tinycc_canon(exp_bytes)
+
+
+def tinycc_only_missing_diagnostics(got_bytes, exp_bytes):
+    """判断差异是否仅来自 TinyCC 编译器诊断行（SCC 不输出同类 warning）。"""
+    return (_tinycc_canon(got_bytes, True) ==
+            _tinycc_canon(exp_bytes, True))
 
 
 def run_positive_case(scc, work, case_name, src, expected_fn=None,
@@ -233,6 +243,8 @@ def run_positive_case(scc, work, case_name, src, expected_fn=None,
         exp_rc, exp_out = expected_fn()
         if tinycc_diff:
             if not tinycc_output_equal(p.stdout, exp_out):
+                if tinycc_only_missing_diagnostics(p.stdout, exp_out):
+                    return "output", "输出不匹配", "仅缺少编译器诊断行"
                 return "output", "输出不匹配", "输出不匹配"
         else:
             got = p.stdout.decode("utf-8", "replace").replace("\r\n", "\n")

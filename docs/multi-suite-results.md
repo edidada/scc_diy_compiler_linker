@@ -14,19 +14,27 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 66 | 66 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 67 | 67 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
 | `tinycc/tests/tests2` | 150 | 105 | 16 | 13 | 16 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| `chibicc/test` | 41 | 27 | 4 | 1 | 9 | 0 |
-| **合计** | **578** | **519** | **20** | **14** | **25** | **3** |
+| `chibicc/test` | 41 | 28 | 4 | 1 | 8 | 0 |
+| **合计** | **579** | **521** | **20** | **14** | **24** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
-- tinycc/tests2：输出不匹配（15，含 `33_ternary_op.c` 运行值已一致但期望含 TinyCC 告警行，以及 `102_alignas.c` 的 `_Alignas` 实际对齐语义、`cleanup`/构造器/backtrace/VLA 重用/浮点字面量、`161_vla.c` 的运行时 VLA `sizeof` 尺寸、`144_tls.c` 的线程局部存储行为差异等）、链接失败（13，含 `113_btdll.c` 缺 `tcc_backtrace`、`117_builtins.c` 缺内建字符串函数与 `alloca`，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、无效类型标识符（6，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、`asm` 未声明（2）、其余编译/类型错误若干（含 computed goto/label、复合字面量、缺头文件等；参数边界引用前序形参已不再报未声明；`124_atomic_counter.c` 已通过）。
+- tinycc/tests2：输出不匹配（15，其中 2 项仅缺少 TinyCC 编译器告警行已由脚本单独标注；其余含 `cleanup`/构造器/backtrace/VLA 重用/浮点字面量、`161_vla.c` 的运行时 VLA `sizeof` 尺寸、`144_tls.c` 的线程局部存储行为差异等；`102_alignas.c` 与 `33_ternary_op.c` 运行值已与期望一致但期望含 TinyCC 告警行）、链接失败（13，含 `113_btdll.c` 缺 `tcc_backtrace`、`117_builtins.c` 缺内建字符串函数与 `alloca`，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、无效类型标识符（6，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、`asm` 未声明（2）、其余编译/类型错误若干（含 computed goto/label、复合字面量、缺头文件等；参数边界引用前序形参已不再报未声明；`124_atomic_counter.c` 已通过）。
 - wacc：全部 101 个 valid 用例通过，无失败。
-- chibicc/test：41 项通过 27 项；编译失败 4（`asm`、`__va_area__`、全局地址初始化、computed goto），链接失败 1（`alloca`），运行失败 9（`_Alignas` 对齐、属性、位域布局、局部帧布局指针差、`typeof`/类型提升差异、VLA、可变参数、TLS 行为、`atomic.c` 中 `_Atomic` 左值自增/复合赋值尚非原子、`line.c` 非标准 `#line` 行号期望等；`pointer.c` 已通过）。
+- chibicc/test：41 项通过 28 项；编译失败 4（`asm`、`__va_area__`、全局地址初始化、computed goto），链接失败 1（`alloca`），运行失败 8（属性 `packed`/`aligned`、位域布局、局部帧布局指针差、`typeof`/类型提升差异、VLA、可变参数、TLS 行为、`atomic.c` 中 `_Atomic` 左值自增/复合赋值尚非原子、`line.c` 非标准 `#line` 行号期望等；`alignof.c` 与 `pointer.c` 已通过）。
+
+本轮修复（M7/M8 对齐语义：`_Alignas` 显式对齐、结构体布局、数组 ABI 对齐与 ELF/Mach-O 节对齐）：
+
+- 在 `Type` 增加显式对齐字段并在 `sym_direct_push()` 复制符号类型时保留该字段；`type_specifier()` 解析 `_Alignas(常量表达式)` 与 `_Alignas(type-name)`，`declarator()` 将声明说明符中的 `_Alignas` 应用到最终声明对象而非被指向类型，使指针、数组、结构体成员及全局/局部变量各自获得有效对齐；`type_size()` 将显式对齐与自然对齐取最大值。
+- 修复 `_Alignof`/`__alignof__` 对变量、结构体及其成员返回有效对齐；结构体成员偏移按 `_Alignas` 对齐并计入结构体最大对齐。`allocate_storage()` 按 x86_64 SysV ABI 将长度不小于 16 字节的局部/全局数组对象至少对齐到 16 字节，同时不改变 `_Alignof(char[N])` 的类型自然对齐结果。
+- 节结构增加最大对齐记录；ELF 输出使用 `.text/.rodata/.data/.bss` 的实际最大对齐计算节头 `sh_addralign`、文件偏移与 `.bss` 地址偏移；Mach-O 对象/可执行输出同步使用节最大对齐的 log2 值及数据/零填充节地址对齐，修复 chibicc `alignof.c` 中全局 `_Alignas(512)` 地址检查与局部 16 字节数组 ABI 对齐检查。
+- `scripts/run_multi_suite.py` 区分 TinyCC “仅缺少编译器诊断行”的输出差异并在最高频失败原因中单独统计，同时保持严格输出比较逻辑；新增回归 `tests/scc_suite/advanced/52_alignas_layout.c`，覆盖全局 `_Alignas(32)`、结构体 `_Alignas(16) char a, b` 成员间距、局部变量 `_Alignas(16)`、`_Alignof` 数组/结构体以及 `__alignof__(变量)`。
+- 影响：c-testsuite 保持 `220/220`；`tests/scc_suite` `66→67`；TinyCC `tests/tests2` 保持 `105/150`（`102_alignas.c` 运行值已对齐，仍因期望含 TinyCC 告警行计输出不匹配）；wacc 保持 `101/101`；chibicc `27→28/41`（`alignof.c` 通过，运行失败 `9→8`）；多套件合计 `519/578→521/579`；PE `run_scc_suite.sh` `76/80→77/81`（4 项既有 PE 限制不变）。
 
 本轮修复（M7/M8 局部帧布局与外层调用约定：顺序局部槽、栈对齐与信号头 ABI）：
 

@@ -248,6 +248,7 @@ typedef struct Type
 {
     int t;
     struct Symbol *ref;
+    int align;                  /* 显式 _Alignas 对齐要求，0 表示使用自然对齐 */
 } Type;
 
 /* 符号存储结构定义 */
@@ -451,6 +452,7 @@ typedef struct Section
 	struct Section *link;       // 关联的其它节
 	int *hashtab;				// 哈希表，只用于存储符号表
 	IMAGE_SECTION_HEADER sh;    // 节头
+	int align;                  // 节内对象要求的最大对齐（0 表示默认）
 } Section;
 
 /* 符号表记录 

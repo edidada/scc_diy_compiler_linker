@@ -1011,6 +1011,8 @@ Section *allocate_storage(Type *type, int r, int has_init, int v, int *addr)
     }
 	
 	// 局部变量在栈中分配存储空间
+	if ((type->t & T_ARRAY) && size >= 16 && align < 16)
+		align = 16;
 	if ((r & SC_VALMASK) == SC_LOCAL) 
 	{
 		loc = calc_align(loc-size,align);
@@ -1026,6 +1028,8 @@ Section *allocate_storage(Type *type, int r, int has_init, int v, int *addr)
 		else					// 未初始化的全局变量在.bss节分配存储空间
 			sec = sec_bss;		
 		
+		if (align > sec->align)
+			sec->align = align;
 		sec->data_offset = calc_align(sec->data_offset,align);
 		*addr = sec->data_offset;
 		sec->data_offset += size;

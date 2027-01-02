@@ -1426,6 +1426,7 @@ static void initializer_string(Type *type, int c, Section *sec)
 		Type ct;
 		ct.t = T_CHAR;
 		ct.ref = NULL;
+		ct.align = 0;
 		n = tkstr.count;
 		if (n > size)
 			n = size;
@@ -1447,6 +1448,7 @@ static void initializer_zero_local(Type *type, int c)
 		return;
 	ct.t = T_CHAR;
 	ct.ref = NULL;
+	ct.align = 0;
 	for (i = 0; i < size; i++)
 	{
 		operand_push(&ct, SC_GLOBAL, 0);
@@ -1679,6 +1681,7 @@ static void enum_specifier(Type *out)
 	Symbol *s;
 	out->t = T_INT;
 	out->ref = NULL;
+	out->align = 0;
 	get_token();
 	if (token >= TK_IDENT)
 	{
@@ -1792,12 +1795,47 @@ static void typeof_specifier(Type *out, int outer_qual)
 	out->t |= tq | outer_qual;
 }
 
+static void alignas_specifier(int *align_out)
+{
+	int align = 0;
+	get_token(); /* _Alignas */
+	skip(TK_OPENPA);
+	if (token_starts_type_name(token))
+	{
+		Type ty;
+		ty.t = T_INT;
+		ty.ref = NULL;
+		ty.align = 0;
+		if (!type_specifier(&ty))
+			error("_Alignas 需要类型名");
+		if (token != TK_CLOSEPA)
+			abstract_declarator(&ty);
+		{
+			int a = 1;
+			(void)type_size(&ty, &a);
+			align = a;
+		}
+	}
+	else
+	{
+		long long cv;
+		if (!try_const_expr(&cv))
+			error("_Alignas 需要类型名或常量表达式");
+		align = (int)cv;
+	}
+	skip(TK_CLOSEPA);
+	if (align > 0 && (align & (align - 1)) == 0 && align > *align_out)
+		*align_out = align;
+}
+
 int type_specifier(Type *type)
 {
 	int base = 0, saw = 0, is_long = 0;
 	int qual = 0, is_unsigned = 0, is_signed = 0, is_bool = 0;
+	int align_req = 0;
 	Type type1;
 	type->ref = NULL;
+	type->align = 0;
 	for (;;)
 	{
 		if (token == KW_CONST || token == KW_VOLATILE || token == KW_RESTRICT)
@@ -1809,13 +1847,17 @@ int type_specifier(Type *type)
 			get_token();
 			continue;
 		}
-		if (token == KW_INLINE || token == KW_NORETURN || token == KW_THREAD_LOCAL ||
-		    token == KW_AUTO || token == KW_REGISTER || token == KW_ALIGNAS ||
-		    token == KW_ATOMIC)
+		if (token == KW_ALIGNAS)
 		{
-			if (token == KW_ALIGNAS || (token == KW_ATOMIC && decl_peek_next_token() == TK_OPENPA))
+			alignas_specifier(&align_req);
+			continue;
+		}
+		if (token == KW_INLINE || token == KW_NORETURN || token == KW_THREAD_LOCAL ||
+		    token == KW_AUTO || token == KW_REGISTER || token == KW_ATOMIC)
+		{
+			if (token == KW_ATOMIC && decl_peek_next_token() == TK_OPENPA)
 			{
-				/* 语法层接受 _Alignas(...)/_Atomic(type-name) 声明形式。 */
+				/* 语法层接受 _Atomic(type-name) 声明形式。 */
 				get_token();
 				if (token == TK_OPENPA)
 				{
@@ -1914,6 +1956,7 @@ int type_specifier(Type *type)
 		{
 			typeof_specifier(&type1, qual);
 			*type = type1;
+			if (align_req > type->align) type->align = align_req;
 			return 1;
 		}
 		if ((token == KW_STRUCT || token == KW_UNION) && !saw)
@@ -1921,6 +1964,7 @@ int type_specifier(Type *type)
 			struct_specifier(&type1);
 			*type = type1;
 			type->t |= qual;
+			if (align_req > type->align) type->align = align_req;
 			skip_type_qualifiers();
 			return 1;
 		}
@@ -1929,6 +1973,7 @@ int type_specifier(Type *type)
 			enum_specifier(&type1);
 			*type = type1;
 			type->t |= qual;
+			if (align_req > type->align) type->align = align_req;
 			skip_type_qualifiers();
 			return 1;
 		}
@@ -1937,6 +1982,7 @@ int type_specifier(Type *type)
 			Symbol *s = sym_search(token);
 			*type = s->type;
 			type->t |= qual;
+			if (align_req > type->align) type->align = align_req;
 			syntax_state = SNTX_SP;
 			get_token();
 			skip_type_qualifiers();
@@ -1946,11 +1992,12 @@ int type_specifier(Type *type)
 	}
 	if (!saw)
 	{
-		/* 仅带限定符的类型名/转换（如 const *）：隐式 int。 */
-		if (qual)
+		/* 仅带限定符/对齐说明符的类型名或声明：隐式 int。 */
+		if (qual || align_req)
 		{
 			type->t = T_INT | qual;
 			type->ref = NULL;
+			if (align_req > type->align) type->align = align_req;
 			return 1;
 		}
 		return 0;
@@ -1971,6 +2018,7 @@ int type_specifier(Type *type)
 		type->t |= T_QSIGNED;
 	type->t |= qual;
 	type->ref = NULL;
+	if (align_req > type->align) type->align = align_req;
 	return 1;
 }
 
@@ -1993,6 +2041,8 @@ void struct_specifier(Type *type)
 	Symbol *s = NULL;
 	Type type1;
 
+	type->align = 0;
+	type1.align = 0;
 	get_token();
 	if (token >= TK_IDENT)
 	{
@@ -3319,7 +3369,13 @@ static void parse_param_list(Symbol **out_params, int *fc, int *out_variadic)
 			break;
 		dn = parse_decl_node(1, NULL);
 		n = decl_node_name(dn);
-		apply_decl_node(dn, &pt, &result);
+		{
+			int pending_align = pt.align;
+			pt.align = 0;
+			apply_decl_node(dn, &pt, &result);
+			if (pending_align > result.align)
+				result.align = pending_align;
+		}
 		pt = result;
 		if (pt.t & T_ARRAY)
 			pt.t &= ~T_ARRAY;
@@ -3541,8 +3597,12 @@ void declarator(Type *type, int *v, int *force_align)
 {
 	DeclNode *node;
 	Type result;
+	int pending_align = type->align;
+	type->align = 0;
 	node = parse_decl_node(0, force_align);
 	apply_decl_node(node, type, &result);
+	if (pending_align > result.align)
+		result.align = pending_align;
 	*type = result;
 	if (v)
 		*v = decl_node_name(node);
@@ -4531,11 +4591,13 @@ static void cond_make_pointer_type(const Type *base, const Type *other, Type *ou
 	else {
 		pt.t = T_VOID;
 		pt.ref = NULL;
+		pt.align = 0;
 	}
 	pt.t |= cond_pt_qual(other);
 	sym = sym_push(SC_ANOM, &pt, 0, 0);
 	out->t = T_PTR;
 	out->ref = sym;
+	out->align = 0;
 }
 
 static void cond_common_type(Type *in1, int bw1, int null1,

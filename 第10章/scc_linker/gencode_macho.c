@@ -1944,6 +1944,8 @@ Section *allocate_storage(Type *type, int r, int has_init, int v, int *addr)
         }
     }
 
+    if ((type->t & T_ARRAY) && size >= 16 && align < 16)
+        align = 16;
     if ((r & SC_VALMASK) == SC_LOCAL) {
         loc = calc_align(loc, align);
         *addr = loc;
@@ -1956,6 +1958,8 @@ Section *allocate_storage(Type *type, int r, int has_init, int v, int *addr)
         else
             sec = sec_bss;
 
+        if (align > sec->align)
+            sec->align = align;
         sec->data_offset = calc_align(sec->data_offset, align);
         *addr = sec->data_offset;
         sec->data_offset += size;

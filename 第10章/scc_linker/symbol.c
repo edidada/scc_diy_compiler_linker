@@ -42,6 +42,7 @@ Symbol *sym_direct_push(Stack *ss, int v, Type *type, int c)
     s.v = v;
 	s.type.t = type->t;
 	s.type.ref = type->ref;
+	s.type.align = type->align;
     s.c = c;
     s.is_undef = 0;
     s.init_skip = 0;
@@ -143,7 +144,7 @@ void mk_pointer(Type *t)
 int type_size(Type *t, int *a)
 {
     Symbol *s;
-    int bt;
+    int bt, size;
 	// Windows PE 指针宽度为 4 字节，macOS Mach-O 为 8 字节
 #if defined(SCC_TARGET_MACHO) || defined(SCC_TARGET_ELF)
     int PTR_SIZE = 8;
@@ -157,49 +158,62 @@ int type_size(Type *t, int *a)
     case T_STRUCT:
         s = t->ref;
         *a = s->r;
-        return s->c;
+        size = s->c;
+        break;
     case T_UNION:
         s = t->ref;
         *a = s->r;
-        return s->c;
+        size = s->c;
+        break;
     case T_LONG:
         *a = 8;
-        return 8;
+        size = 8;
+        break;
     case T_FLOAT:
         *a = 4;
-        return 4;
+        size = 4;
+        break;
     case T_DOUBLE:
         *a = 8;
-        return 8;
+        size = 8;
+        break;
     case T_LDOUBLE:
         *a = 16;
-        return 16;
+        size = 16;
+        break;
 	case T_PTR:
         if (t->t & T_ARRAY)
 	{
             s = t->ref;
-            return type_size(&s->type, a) * s->c;
+            size = type_size(&s->type, a) * s->c;
+            break;
         } 
 		else 
 		{
             *a = PTR_SIZE;
-            return PTR_SIZE;
+            size = PTR_SIZE;
+            break;
         }
 		
 	case T_INT:
         *a = 4;
-        return 4;
+        size = 4;
+        break;
 		
 	case T_SHORT:
         *a = 2;
-        return 2;
+        size = 2;
+        break;
 		
 	default:			// char, void, function       
         *a = 1;
-        return 1;
+        size = 1;
+        break;
     }
+    if (t->align > *a)
+        *a = t->align;
+    return size;
 }
-
 /*********************************************************** 
  * 功能:	将函数符号放入全局符号表中
  * v:		符号编号

@@ -62,6 +62,15 @@ static unsigned long long align_up(unsigned long long v, unsigned long long a)
     return (v + a - 1) & ~(a - 1);
 }
 
+static unsigned int align_log2(int a)
+{
+    unsigned int p = 0;
+    if (a < 1) a = 1;
+    while ((1ULL << p) < (unsigned long long)a && p < 30)
+        p++;
+    return p;
+}
+
 static void put_name16(unsigned char *p, const char *s)
 {
     memset(p, 0, 16);
@@ -413,15 +422,21 @@ int macho_output_object(char *filename)
     bss_size = sec_bss ? sec_bss->data_offset : 0;
 
     /* 计算头部与节布局 */
-    header_size = 32 + (72 + 80 * 4) + 24 + 24 + 80; /* 552 */
-    text_fileoff = (int)align_up(header_size, 16);
-    text_addr = 0;
-    cstr_fileoff = text_fileoff + text_size;
-    cstr_addr = (unsigned long long)(cstr_fileoff - text_fileoff);
-    data_fileoff = (int)align_up(cstr_fileoff + cstr_size, 8);
-    data_addr = (unsigned long long)(data_fileoff - text_fileoff);
-    bss_off = (int)align_up(data_fileoff + data_size, 8);
-    bss_addr = (unsigned long long)(bss_off - text_fileoff);
+    {
+        int text_al = (sec_text && sec_text->align > 16) ? sec_text->align : 16;
+        int rdata_al = (sec_rdata && sec_rdata->align > 1) ? sec_rdata->align : 1;
+        int data_al = (sec_data && sec_data->align > 8) ? sec_data->align : 8;
+        int bss_al = (sec_bss && sec_bss->align > 8) ? sec_bss->align : 8;
+        header_size = 32 + (72 + 80 * 4) + 24 + 24 + 80; /* 552 */
+        text_fileoff = (int)align_up(header_size, text_al);
+        text_addr = 0;
+        cstr_fileoff = (int)align_up(text_fileoff + text_size, rdata_al);
+        cstr_addr = (unsigned long long)(cstr_fileoff - text_fileoff);
+        data_fileoff = (int)align_up(cstr_fileoff + cstr_size, data_al);
+        data_addr = (unsigned long long)(data_fileoff - text_fileoff);
+        bss_off = (int)align_up(data_fileoff + data_size, bss_al);
+        bss_addr = (unsigned long long)(bss_off - text_fileoff);
+    }
 
     seg_fileoff = text_fileoff;
     seg_filesize = (data_fileoff + data_size) - text_fileoff;
@@ -474,10 +489,10 @@ int macho_output_object(char *filename)
             const char *gname;
             unsigned long long addr, size;
             unsigned int offset, align, flags, relo, nrel;
-            if (i == 0) { sname = "__text"; gname = "__TEXT"; addr = text_addr; size = text_size; offset = text_fileoff; align = 4; flags = 0x80000400; }
-            else if (i == 1) { sname = "__cstring"; gname = "__TEXT"; addr = cstr_addr; size = cstr_size; offset = cstr_fileoff; align = 0; flags = 0x2; }
-            else if (i == 2) { sname = "__data"; gname = "__DATA"; addr = data_addr; size = data_size; offset = data_fileoff; align = 3; flags = 0; }
-            else { sname = "__bss"; gname = "__DATA"; addr = bss_addr; size = bss_size; offset = 0; align = 3; flags = 0x1; }
+            if (i == 0) { sname = "__text"; gname = "__TEXT"; addr = text_addr; size = text_size; offset = text_fileoff; align = align_log2(16); flags = 0x80000400; }
+            else if (i == 1) { sname = "__cstring"; gname = "__TEXT"; addr = cstr_addr; size = cstr_size; offset = cstr_fileoff; align = align_log2(sec_rdata ? sec_rdata->align : 1); flags = 0x2; }
+            else if (i == 2) { sname = "__data"; gname = "__DATA"; addr = data_addr; size = data_size; offset = data_fileoff; align = align_log2(sec_data ? sec_data->align : 8); flags = 0; }
+            else { sname = "__bss"; gname = "__DATA"; addr = bss_addr; size = bss_size; offset = 0; align = align_log2(sec_bss ? sec_bss->align : 8); flags = 0x1; }
             put_name16(p, sname);
             put_name16(p + 16, gname);
             put64(p + 32, addr);
@@ -668,24 +683,32 @@ int macho_output_file(char *filename)
     stub_len = 29;
     text_section_size = stub_offset + stub_len;
 
-    hdr_size = header_size_for(rdata_size, bss_size);
-    text_fileoff = (int)align_up(hdr_size, 16);
-    rdata_fileoff = (int)align_up(text_fileoff + text_section_size, 8);
-    text_end = rdata_fileoff + rdata_size;
-    text_vmsize = (int)align_up(text_end, PAGE_SIZE);
+    {
+        int text_al = (sec_text && sec_text->align > 16) ? sec_text->align : 16;
+        int rdata_al = (sec_rdata && sec_rdata->align > 8) ? sec_rdata->align : 8;
+        int data_al = (sec_data && sec_data->align > 8) ? sec_data->align : 8;
+        int bss_al = (sec_bss && sec_bss->align > 8) ? sec_bss->align : 8;
+        hdr_size = header_size_for(rdata_size, bss_size);
+        text_fileoff = (int)align_up(hdr_size, text_al);
+        rdata_fileoff = (int)align_up(text_fileoff + text_section_size, rdata_al);
+        text_end = rdata_fileoff + rdata_size;
+        text_vmsize = (int)align_up(text_end, PAGE_SIZE);
 
-    data_fileoff = text_vmsize;
-    got_size = got_count * 8;
-    data_filesize = data_size + got_size;
-    data_vmsize = (int)align_up(data_filesize + bss_size, PAGE_SIZE);
-    linkedit_fileoff = data_fileoff + data_vmsize;
+        data_fileoff = (int)align_up(text_vmsize, data_al > PAGE_SIZE ? data_al : PAGE_SIZE);
+        got_size = got_count * 8;
+        data_filesize = data_size + got_size;
+        bss_vmaddr = align_up((unsigned long long)data_fileoff + data_filesize, bss_al);
+        data_filesize = (int)(bss_vmaddr - (unsigned long long)data_fileoff);
+        data_vmsize = (int)align_up(data_filesize + bss_size, PAGE_SIZE);
+        linkedit_fileoff = data_fileoff + data_vmsize;
 
-    text_vmaddr = BASE_VMADDR + text_fileoff;
-    rdata_vmaddr = BASE_VMADDR + rdata_fileoff;
-    data_vmaddr = BASE_VMADDR + data_fileoff;
-    got_vmaddr = data_vmaddr + data_size;
-    bss_vmaddr = data_vmaddr + data_filesize;
-    linkedit_vmaddr = BASE_VMADDR + linkedit_fileoff;
+        text_vmaddr = BASE_VMADDR + text_fileoff;
+        rdata_vmaddr = BASE_VMADDR + rdata_fileoff;
+        data_vmaddr = BASE_VMADDR + data_fileoff;
+        got_vmaddr = data_vmaddr + data_size;
+        bss_vmaddr = BASE_VMADDR + bss_vmaddr;
+        linkedit_vmaddr = BASE_VMADDR + linkedit_fileoff;
+    }
 
     main_idx = coffsym_search(sec_symtab, "main");
     if (main_idx == 0) {
@@ -754,7 +777,7 @@ int macho_output_file(char *filename)
     text_secs[ntext_secs].addr = text_vmaddr;
     text_secs[ntext_secs].size = text_section_size;
     text_secs[ntext_secs].offset = text_fileoff;
-    text_secs[ntext_secs].align = 4;
+    text_secs[ntext_secs].align = align_log2((sec_text && sec_text->align > 16) ? sec_text->align : 16);
     text_secs[ntext_secs].flags = 0x80000400;
     ntext_secs++;
     if (rdata_size > 0) {
@@ -762,7 +785,7 @@ int macho_output_file(char *filename)
         text_secs[ntext_secs].addr = rdata_vmaddr;
         text_secs[ntext_secs].size = rdata_size;
         text_secs[ntext_secs].offset = rdata_fileoff;
-        text_secs[ntext_secs].align = 0;
+        text_secs[ntext_secs].align = align_log2((sec_rdata && sec_rdata->align > 8) ? sec_rdata->align : 8);
         text_secs[ntext_secs].flags = 0x2;
         ntext_secs++;
     }
@@ -773,7 +796,7 @@ int macho_output_file(char *filename)
     data_secs[ndata_secs].addr = data_vmaddr;
     data_secs[ndata_secs].size = data_size;
     data_secs[ndata_secs].offset = data_fileoff;
-    data_secs[ndata_secs].align = 3;
+    data_secs[ndata_secs].align = align_log2((sec_data && sec_data->align > 8) ? sec_data->align : 8);
     data_secs[ndata_secs].flags = 0;
     ndata_secs++;
     strcpy(data_secs[ndata_secs].name, "__got");
@@ -788,7 +811,7 @@ int macho_output_file(char *filename)
         data_secs[ndata_secs].addr = bss_vmaddr;
         data_secs[ndata_secs].size = bss_size;
         data_secs[ndata_secs].offset = data_fileoff + data_filesize;
-        data_secs[ndata_secs].align = 3;
+        data_secs[ndata_secs].align = align_log2((sec_bss && sec_bss->align > 8) ? sec_bss->align : 8);
         data_secs[ndata_secs].flags = 0x1; /* S_ZEROFILL */
         ndata_secs++;
     }
