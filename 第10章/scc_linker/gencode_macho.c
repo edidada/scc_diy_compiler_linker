@@ -510,6 +510,7 @@ static int type_bytes(Type *t)
 static void emit_load_slot(int slot, int reg);
 static void emit_get_addr_to_reg(Operand *opd, int reg);
 static void emit_get_value_to_reg(Operand *opd, int reg);
+static void emit_convert_rax_bits(Type *from, Type *to);
 
 static int type_is_unsigned(const Type *t)
 {
@@ -577,6 +578,182 @@ static void double_bits_to_x87(unsigned long long bits, unsigned char out[16])
     out[9] = (unsigned char)((e15 >> 8) & 0xff);
 }
 
+static int is_ldouble_bt(int bt)
+{
+    return bt == T_LDOUBLE;
+}
+
+static int ldouble_alloc_temp(void)
+{
+    Type t;
+    int addr = 0;
+    t.t = T_LDOUBLE;
+    t.ref = NULL;
+    t.align = 0;
+    allocate_storage(&t, SC_LOCAL, 0, 0, &addr);
+    return addr;
+}
+
+static void emit_store_imm64_mem(int base, int disp, unsigned long long val)
+{
+    emit_mov_imm64(R_AX, val);
+    emit_store_mem(base, disp, 8, R_AX);
+}
+
+/* x87 memory/register helpers. T_LDOUBLE storage is 16 bytes holding the
+ * 80-bit x87 representation followed by 6 padding bytes. */
+static void emit_x87_mem_op(int opcode, int reg_field, int base, int disp)
+{
+    emit_rex(0, 0, 0, base);
+    emit_byte((unsigned char)opcode);
+    emit_mem_operand(reg_field, base, disp);
+}
+
+static void emit_x87_fld_m80(int base, int disp)
+{
+    emit_x87_mem_op(0xDB, 5, base, disp);
+}
+
+static void emit_x87_fstp_m80(int base, int disp)
+{
+    emit_x87_mem_op(0xDB, 7, base, disp);
+}
+
+static void emit_x87_fld_m64(int base, int disp)
+{
+    emit_x87_mem_op(0xDD, 0, base, disp);
+}
+
+static void emit_x87_fstp_m64(int base, int disp)
+{
+    emit_x87_mem_op(0xDD, 3, base, disp);
+}
+
+static void emit_x87_faddp(void)
+{
+    emit_byte(0xDE);
+    emit_byte(0xC1);
+}
+
+static void emit_x87_fmulp(void)
+{
+    emit_byte(0xDE);
+    emit_byte(0xC9);
+}
+
+static void emit_x87_fsubp(void)
+{
+    emit_byte(0xDE);
+    emit_byte(0xE9);
+}
+
+static void emit_x87_fdivp(void)
+{
+    emit_byte(0xDE);
+    emit_byte(0xF9);
+}
+
+static void emit_x87_fucomip_pop(void)
+{
+    /* fucomip %st(1), %st: compare st(0) with st(1), set EFLAGS, pop st(0). */
+    emit_byte(0xDF);
+    emit_byte(0xE9);
+}
+
+static void emit_x87_fstp_st0(void)
+{
+    emit_byte(0xDD);
+    emit_byte(0xD8);
+}
+
+static int emit_materialize_x87_bits(unsigned long long dbits)
+{
+    unsigned char x87[16];
+    unsigned long long lo, hi;
+    int addr = ldouble_alloc_temp();
+    double_bits_to_x87(dbits, x87);
+    memcpy(&lo, x87, 8);
+    memcpy(&hi, x87 + 8, 8);
+    emit_store_imm64_mem(R_15, addr, lo);
+    emit_store_imm64_mem(R_15, addr + 8, hi);
+    return addr;
+}
+
+static int emit_materialize_ldouble_operand(Operand *opd)
+{
+    return emit_materialize_x87_bits((unsigned long long)opd->value);
+}
+
+static void emit_get_value_to_reg(Operand *opd, int reg);
+
+/* Push an operand as an x87 extended-precision value. */
+static void emit_ldouble_load(Operand *opd)
+{
+    int bt = opd->type.t & T_BTYPE;
+    Type dbl;
+    dbl.t = T_DOUBLE;
+    dbl.ref = NULL;
+    dbl.align = 0;
+    if (is_ldouble_bt(bt)) {
+        int v = opd->r & SC_VALMASK;
+        if ((opd->r & SC_LVAL) || v == SC_LOCAL ||
+            (v == SC_GLOBAL && (opd->r & SC_SYM))) {
+            emit_get_addr_to_reg(opd, R_10);
+            emit_x87_fld_m80(R_10, 0);
+        } else {
+            int addr = emit_materialize_ldouble_operand(opd);
+            emit_x87_fld_m80(R_15, addr);
+        }
+        return;
+    }
+    emit_get_value_to_reg(opd, R_AX);
+    emit_convert_rax_bits(&opd->type, &dbl);
+    {
+        int slot = alloc_temp_slot();
+        emit_store_slot(slot, R_AX);
+        emit_x87_fld_m64(R_BP, slot_disp(slot));
+        slot_used[slot] = 0;
+    }
+}
+
+static void emit_ldouble_to_double_rax(Operand *opd)
+{
+    int slot;
+    emit_ldouble_load(opd);
+    slot = alloc_temp_slot();
+    emit_x87_fstp_m64(R_BP, slot_disp(slot));
+    emit_load_slot(slot, R_AX);
+    slot_used[slot] = 0;
+}
+
+static void emit_convert_ldouble_to_type_rax(Operand *opd, Type *target)
+{
+    Type dbl;
+    dbl.t = T_DOUBLE;
+    dbl.ref = NULL;
+    dbl.align = 0;
+    emit_ldouble_to_double_rax(opd);
+    emit_convert_rax_bits(&dbl, target);
+}
+
+static int emit_nonldouble_to_ldouble_local(Operand *opd)
+{
+    int slot, addr;
+    Type dbl;
+    dbl.t = T_DOUBLE;
+    dbl.ref = NULL;
+    dbl.align = 0;
+    emit_get_value_to_reg(opd, R_AX);
+    emit_convert_rax_bits(&opd->type, &dbl);
+    slot = alloc_temp_slot();
+    emit_store_slot(slot, R_AX);
+    addr = ldouble_alloc_temp();
+    emit_x87_fld_m64(R_BP, slot_disp(slot));
+    slot_used[slot] = 0;
+    emit_x87_fstp_m80(R_15, addr);
+    return addr;
+}
+
 static void emit_copy_bytes(int src_reg, int dst_reg, int count)
 {
     int loop_start, jz_disp;
@@ -609,6 +786,11 @@ static void emit_struct_addr_to_reg(Operand *opd, int reg)
     }
     if (v == SC_LOCAL) {
         emit_lea(reg, R_15, opd->value);
+        return;
+    }
+    if ((opd->type.t & T_BTYPE) == T_LDOUBLE) {
+        int addr = emit_materialize_ldouble_operand(opd);
+        emit_lea(reg, R_15, addr);
         return;
     }
     emit_get_value_to_reg(opd, reg);
@@ -893,7 +1075,23 @@ void gen_jmpbackword(int a)
 int gen_jcc(int t)
 {
     int f, cc;
-    emit_get_value_to_reg(optop, R_AX);
+    if ((optop->type.t & T_BTYPE) == T_LDOUBLE) {
+        /* Convert a long double condition to _Bool (NaN is true, +-0 false). */
+        emit_ldouble_load(optop);
+        emit_byte(0xD9);
+        emit_byte(0xEE); /* fldz */
+        emit_byte(0xD9);
+        emit_byte(0xC9); /* fxch %st(1) */
+        emit_x87_fucomip_pop(); /* compare value with 0 */
+        emit_x87_fstp_st0();
+        emit_setcc_rax(0x95); /* setne al */
+        emit_setcc_reg(0x9A, R_CX); /* setp cl */
+        emit_rex(1, R_CX, 0, R_AX);
+        emit_byte(0x09);
+        emit_modrm_reg(R_CX, R_AX);
+    } else {
+        emit_get_value_to_reg(optop, R_AX);
+    }
     operand_pop();
     emit_test_rr(R_AX);
     /* jump when condition is false: jz */
@@ -985,6 +1183,99 @@ static void common_arith_type(const Type *t1, int bw1, const Type *t2, int bw2,
     }
 }
 
+static void emit_float_cmp_result(int op)
+{
+    switch (op) {
+    case TK_EQ:
+        /* Ordered equal: ZF=1 and PF=0. */
+        emit_setcc_rax(0x94);
+        emit_setcc_reg(0x9B, R_CX); /* setnp cl */
+        emit_rex(1, R_CX, 0, R_AX);
+        emit_byte(0x21);
+        emit_modrm_reg(R_CX, R_AX);
+        break;
+    case TK_NEQ:
+        /* Unordered or not equal: ZF=0 or PF=1. */
+        emit_setcc_rax(0x95);
+        emit_setcc_reg(0x9A, R_CX); /* setp cl */
+        emit_rex(1, R_CX, 0, R_AX);
+        emit_byte(0x09);
+        emit_modrm_reg(R_CX, R_AX);
+        break;
+    case TK_LT:
+        /* CF=1 and PF=0. */
+        emit_setcc_rax(0x92);
+        emit_setcc_reg(0x9B, R_CX);
+        emit_rex(1, R_CX, 0, R_AX);
+        emit_byte(0x21);
+        emit_modrm_reg(R_CX, R_AX);
+        break;
+    case TK_LEQ:
+        /* CF=1 or ZF=1, but ordered (PF=0). */
+        emit_setcc_rax(0x96);
+        emit_setcc_reg(0x9B, R_CX);
+        emit_rex(1, R_CX, 0, R_AX);
+        emit_byte(0x21);
+        emit_modrm_reg(R_CX, R_AX);
+        break;
+    case TK_GT:  emit_setcc_rax(0x97); break;
+    case TK_GEQ: emit_setcc_rax(0x93); break;
+    default: break;
+    }
+}
+
+static void gen_op_ldouble(int op)
+{
+    Operand *lhs = optop - 1;
+    Operand *rhs = optop;
+    if (op >= TK_EQ && op <= TK_GEQ) {
+        /* Load rhs then lhs so st(0)=lhs, st(1)=rhs. */
+        emit_ldouble_load(rhs);
+        emit_ldouble_load(lhs);
+        emit_x87_fucomip_pop();
+        emit_x87_fstp_st0();
+        emit_float_cmp_result(op);
+        macho_release_operand_slot(lhs);
+        {
+            int slot = alloc_temp_slot();
+            emit_store_slot(slot, R_AX);
+            lhs->type = int_type;
+            lhs->r = SC_TEMP;
+            lhs->value = 0;
+            lhs->slot = slot;
+            lhs->sym = NULL;
+            lhs->bit_width = 0;
+        }
+        operand_pop();
+        return;
+    }
+    emit_ldouble_load(lhs);
+    emit_ldouble_load(rhs);
+    switch (op) {
+    case TK_PLUS:   emit_x87_faddp(); break;
+    case TK_MINUS:  emit_x87_fsubp(); break;
+    case TK_STAR:   emit_x87_fmulp(); break;
+    case TK_DIVIDE: emit_x87_fdivp(); break;
+    default:
+        error("长双精度运算不支持运算符 %d", op);
+        break;
+    }
+    {
+        int addr = ldouble_alloc_temp();
+        emit_x87_fstp_m80(R_15, addr);
+        macho_release_operand_slot(lhs);
+        lhs->type.t = T_LDOUBLE;
+        lhs->type.ref = NULL;
+        lhs->type.align = 0;
+        lhs->r = SC_LOCAL | SC_LVAL;
+        lhs->value = addr;
+        lhs->slot = 0;
+        lhs->sym = NULL;
+        lhs->bit_width = 0;
+    }
+    operand_pop();
+}
+
 static void gen_op_float(int op, Type *rt)
 {
     Operand *lhs = optop - 1;
@@ -1003,43 +1294,7 @@ static void gen_op_float(int op, Type *rt)
 
     if (op >= TK_EQ && op <= TK_GEQ) {
         emit_ucomi(single, 0, 1);
-        switch (op) {
-        case TK_EQ:
-            /* Ordered equal: ZF=1 and PF=0. */
-            emit_setcc_rax(0x94);
-            emit_setcc_reg(0x9B, R_CX); /* setnp cl */
-            emit_rex(1, R_CX, 0, R_AX);
-            emit_byte(0x21);
-            emit_modrm_reg(R_CX, R_AX);
-            break;
-        case TK_NEQ:
-            /* Unordered or not equal: ZF=0 or PF=1. */
-            emit_setcc_rax(0x95);
-            emit_setcc_reg(0x9A, R_CX); /* setp cl */
-            emit_rex(1, R_CX, 0, R_AX);
-            emit_byte(0x09);
-            emit_modrm_reg(R_CX, R_AX);
-            break;
-        case TK_LT:
-            /* CF=1 and PF=0. */
-            emit_setcc_rax(0x92);
-            emit_setcc_reg(0x9B, R_CX);
-            emit_rex(1, R_CX, 0, R_AX);
-            emit_byte(0x21);
-            emit_modrm_reg(R_CX, R_AX);
-            break;
-        case TK_LEQ:
-            /* CF=1 or ZF=1, but ordered (PF=0). */
-            emit_setcc_rax(0x96);
-            emit_setcc_reg(0x9B, R_CX);
-            emit_rex(1, R_CX, 0, R_AX);
-            emit_byte(0x21);
-            emit_modrm_reg(R_CX, R_AX);
-            break;
-        case TK_GT:  emit_setcc_rax(0x97); break;
-        case TK_GEQ: emit_setcc_rax(0x93); break;
-        default: break;
-        }
+        emit_float_cmp_result(op);
         lhs->type = int_type;
         lhs->r = SC_TEMP;
         lhs->sym = NULL;
@@ -1239,6 +1494,11 @@ void gen_op(int op)
     if (fold_symbolic_addr_binary(op))
         return;
 
+    if (bt1 == T_LDOUBLE || bt2 == T_LDOUBLE) {
+        gen_op_ldouble(op);
+        return;
+    }
+
     if (is_float_bt(bt1) || is_float_bt(bt2)) {
         int rb = (bt1 == T_DOUBLE || bt2 == T_DOUBLE) ? T_DOUBLE : T_FLOAT;
         Type rt = int_type;
@@ -1291,16 +1551,60 @@ void gen_cast(Type *ct)
 {
     int bt = ct->t & T_BTYPE;
     Type old_type;
+    Type dbl;
+    int old_bt;
     if (bt == T_VOID || bt == T_STRUCT || bt == T_UNION || bt == T_FUNC) {
         optop->type = *ct;
         return;
     }
     old_type = optop->type;
-    if ((optop->r & (SC_VALMASK | SC_LVAL)) == SC_GLOBAL &&
+    old_bt = old_type.t & T_BTYPE;
+    if (old_bt != T_LDOUBLE && bt != T_LDOUBLE &&
+        (optop->r & (SC_VALMASK | SC_LVAL)) == SC_GLOBAL &&
         (optop->r & SC_SYM) &&
         (bt == T_PTR || bt == T_LONG) &&
         ((old_type.t & T_BTYPE) == T_PTR ||
          (old_type.t & T_BTYPE) == T_LONG)) {
+        optop->type = *ct;
+        optop->bit_width = 0;
+        return;
+    }
+    if (old_bt == T_LDOUBLE || bt == T_LDOUBLE) {
+        if (old_bt == T_LDOUBLE && bt == T_LDOUBLE) {
+            optop->type = *ct;
+            optop->bit_width = 0;
+            return;
+        }
+        dbl.t = T_DOUBLE;
+        dbl.ref = NULL;
+        dbl.align = 0;
+        if (bt == T_LDOUBLE) {
+            int slot, addr;
+            emit_get_value_to_reg(optop, R_AX);
+            emit_convert_rax_bits(&old_type, &dbl);
+            slot = alloc_temp_slot();
+            emit_store_slot(slot, R_AX);
+            addr = ldouble_alloc_temp();
+            emit_x87_fld_m64(R_BP, slot_disp(slot));
+            slot_used[slot] = 0;
+            emit_x87_fstp_m80(R_15, addr);
+            macho_release_operand_slot(optop);
+            optop->r = SC_LOCAL | SC_LVAL;
+            optop->value = addr;
+            optop->slot = 0;
+            optop->sym = NULL;
+        } else {
+            int slot;
+            emit_ldouble_to_double_rax(optop);
+            emit_convert_rax_bits(&dbl, ct);
+            macho_release_operand_slot(optop);
+            slot = alloc_temp_slot();
+            emit_store_slot(slot, R_AX);
+            optop->r = SC_TEMP;
+            optop->value = 0;
+            optop->slot = slot;
+            optop->sym = NULL;
+        }
         optop->type = *ct;
         optop->bit_width = 0;
         return;
@@ -1317,6 +1621,17 @@ void gen_cast(Type *ct)
 int load_1(int rc, Operand *opd)
 {
     Type old_type = opd->type;
+    if ((old_type.t & T_BTYPE) == T_LDOUBLE && (opd->r & SC_LVAL)) {
+        int addr = ldouble_alloc_temp();
+        emit_struct_addr_to_reg(opd, R_8);
+        emit_lea(R_9, R_15, addr);
+        emit_copy_bytes(R_8, R_9, 16);
+        opd->r = SC_LOCAL;
+        opd->value = addr;
+        opd->slot = 0;
+        opd->sym = NULL;
+        return R_AX;
+    }
     if (rc == REG_IRET && is_aggregate_type(&cur_func_ret_type)) {
         int align, size = type_size(&cur_func_ret_type, &align);
         emit_struct_addr_to_reg(opd, R_8);
@@ -1354,11 +1669,21 @@ void macho_capture_return(Operand *opd)
 void gen_push_lvalue_value(void)
 {
     Operand src = *optop;
-    int slot = alloc_temp_slot();
-    emit_get_value_to_reg(&src, R_AX);
-    emit_store_slot(slot, R_AX);
-    operand_push(&src.type, SC_TEMP, 0);
-    optop->slot = slot;
+    if ((src.type.t & T_BTYPE) == T_LDOUBLE) {
+        int addr = ldouble_alloc_temp();
+        emit_struct_addr_to_reg(&src, R_8);
+        emit_lea(R_9, R_15, addr);
+        emit_copy_bytes(R_8, R_9, 16);
+        operand_push(&src.type, SC_LOCAL | SC_LVAL, addr);
+        return;
+    }
+    {
+        int slot = alloc_temp_slot();
+        emit_get_value_to_reg(&src, R_AX);
+        emit_store_slot(slot, R_AX);
+        operand_push(&src.type, SC_TEMP, 0);
+        optop->slot = slot;
+    }
 }
 
 void gen_incdec_lvalue(int delta, int is_post)
@@ -1406,6 +1731,30 @@ void store0_1(void)
         emit_struct_addr_to_reg(rhs, R_8);
         emit_get_addr_to_reg(lhs, R_9);
         emit_copy_bytes(R_8, R_9, size);
+    } else if (lbt == T_LDOUBLE || rbt == T_LDOUBLE) {
+        Type dbl;
+        dbl.t = T_DOUBLE;
+        dbl.ref = NULL;
+        dbl.align = 0;
+        if (lbt == T_LDOUBLE) {
+            int slot, addr;
+            emit_get_value_to_reg(rhs, R_AX);
+            emit_convert_rax_bits(&rhs->type, &dbl);
+            slot = alloc_temp_slot();
+            emit_store_slot(slot, R_AX);
+            addr = ldouble_alloc_temp();
+            emit_x87_fld_m64(R_BP, slot_disp(slot));
+            slot_used[slot] = 0;
+            emit_x87_fstp_m80(R_15, addr);
+            emit_get_addr_to_reg(lhs, R_9);
+            emit_lea(R_8, R_15, addr);
+            emit_copy_bytes(R_8, R_9, 16);
+        } else {
+            emit_ldouble_to_double_rax(rhs);
+            emit_convert_rax_bits(&dbl, &lhs->type);
+            emit_get_addr_to_reg(lhs, R_10);
+            emit_store_to_addr(R_10, R_AX, &lhs->type);
+        }
     } else if (is_float_bt(lbt) || is_float_bt(rbt)) {
         Type old_rhs = rhs->type;
         emit_get_value_to_reg(rhs, R_AX);
@@ -1571,11 +1920,22 @@ void gen_invoke(int nb_args)
     for (i = nb_args - 1; i >= 0; i--) {
         if (stack_idx[i] >= 0) {
             int abt = args_base[i].type.t & T_BTYPE;
+            int pbt = pass_t[i].t & T_BTYPE;
             if (is_aggregate_bt(abt)) {
                 emit_struct_addr_to_reg(&args_base[i], R_AX);
                 emit_push(R_AX);
-            } else if (abt == T_LDOUBLE) {
+            } else if (abt == T_LDOUBLE && pbt == T_LDOUBLE) {
                 emit_struct_addr_to_reg(&args_base[i], R_9);
+                emit_load_mem(R_AX, R_9, 8, 8);
+                emit_push(R_AX);
+                emit_load_mem(R_AX, R_9, 0, 8);
+                emit_push(R_AX);
+            } else if (abt == T_LDOUBLE) {
+                emit_convert_ldouble_to_type_rax(&args_base[i], &pass_t[i]);
+                emit_push(R_AX);
+            } else if (pbt == T_LDOUBLE) {
+                int ldaddr = emit_nonldouble_to_ldouble_local(&args_base[i]);
+                emit_lea(R_9, R_15, ldaddr);
                 emit_load_mem(R_AX, R_9, 8, 8);
                 emit_push(R_AX);
                 emit_load_mem(R_AX, R_9, 0, 8);
@@ -1594,16 +1954,28 @@ void gen_invoke(int nb_args)
         if (in_va[i])
             continue;
         if (gp_idx[i] >= 0) {
-            if (is_aggregate_bt(pbt) || is_aggregate_bt(abt) || abt == T_LDOUBLE)
+            if (is_aggregate_bt(pbt) || is_aggregate_bt(abt) ||
+                (abt == T_LDOUBLE && pbt == T_LDOUBLE))
                 emit_struct_addr_to_reg(&args_base[i], R_AX);
+            else if (abt == T_LDOUBLE)
+                emit_convert_ldouble_to_type_rax(&args_base[i], &pass_t[i]);
             else {
                 emit_get_value_to_reg(&args_base[i], R_AX);
                 emit_convert_rax_bits(&args_base[i].type, &pass_t[i]);
             }
             emit_mov_rr(arg_regs[gp_idx[i]], R_AX);
         } else if (sse_idx[i] >= 0) {
-            emit_get_value_to_reg(&args_base[i], R_AX);
-            emit_convert_rax_bits(&args_base[i].type, &pass_t[i]);
+            if (abt == T_LDOUBLE) {
+                Type dbl;
+                dbl.t = T_DOUBLE;
+                dbl.ref = NULL;
+                dbl.align = 0;
+                emit_ldouble_to_double_rax(&args_base[i]);
+                emit_convert_rax_bits(&dbl, &pass_t[i]);
+            } else {
+                emit_get_value_to_reg(&args_base[i], R_AX);
+                emit_convert_rax_bits(&args_base[i].type, &pass_t[i]);
+            }
             emit_rax_bits_to_xmm(sse_idx[i], pbt == T_FLOAT);
         }
     }

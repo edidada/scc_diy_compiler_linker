@@ -370,3 +370,10 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 - 新增/更新回归用例：`tests/scc_suite/advanced/06_ctestsuite_regressions.c` 覆盖 `for` 声明、宽字符串、扁平结构体数组初始化、匿名联合体初始化与 typedef 同名成员。
 
 历史修复保留：M6 预处理器、M7/M8 声明符/类型/初始化器/控制流、宽字符串、动态左值后缀自增自减等。
+
+本轮修复（M10 浮点补充：x87 `long double` 与 TinyCC `46_grep` 参数）：
+
+- ELF/Mach-O 共用后端补齐 `T_LDOUBLE`：x87 80 位加载/存储与 `+ - * /`、六种比较（NaN 为无序列）、`?:`/条件判断（NaN 为真、±0 为假）、`float`/`double`/整数/`_Bool` 互转、赋值与复合赋值、左值 16 字节临时复制，以及函数调用实参/形参的 `long double` 转换；PE 后端未改动，Windows 构建保持原逻辑。
+- `scripts/run_multi_suite.py` 的 `run_positive_case` 增加运行目录参数；`46_grep` 按 TinyCC `tests2/Makefile` 传入正则参数与 `46_grep.c` 并在 `tests2` 根目录运行，`31_args` 原参数保留；`run_cwd` 不改变其他用例行为。
+- 新增回归 `tests/scc_suite/advanced/55_long_double_x87.c`，覆盖 x87 算术、比较、条件、零值、转换、形参转换、赋值与复合赋值；PE 下通过 `__SCC_PE__` 仅输出 `ok`，避免依赖 x87 代码。
+- 影响：TinyCC tests2 `105→107/150`（`22_floating_point.c`、`46_grep.c` 由输出失败转为通过；剩余 `compile_fail=16`、`link_fail=13`、`runtime_fail=1`、`output_fail=13`、`skipped=3`），chibicc `28/41`、wacc `101/101`、c-testsuite `220/220`、tests/scc_suite `69→70/70`，多套件合计 `523/581→526/582`（90.4%）；PE `run_scc_suite.sh` `79/83→80/84`（4 项既有 PE 限制不变）。

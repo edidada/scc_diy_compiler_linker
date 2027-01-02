@@ -210,7 +210,7 @@ def tinycc_only_missing_diagnostics(got_bytes, exp_bytes):
 
 def run_positive_case(scc, work, case_name, src, expected_fn=None,
                       extra_objs=None, run_args=None, tinycc_diff=False,
-                      compile_cwd=None, source_arg=None):
+                      compile_cwd=None, source_arg=None, run_cwd=None):
     """返回 (status, kind, reason)。status: pass/compile/link/runtime/output。"""
     d = work / case_name.replace("/", "_")
     if d.exists():
@@ -235,7 +235,8 @@ def run_positive_case(scc, work, case_name, src, expected_fn=None,
         msg = (out + err).decode("utf-8", "replace")
         return "link", "链接失败", normalize_reason(msg)
     try:
-        p = subprocess.run([str(exe)] + list(run_args or []), cwd=d, stdout=subprocess.PIPE,
+        p = subprocess.run([str(exe)] + list(run_args or []),
+                           cwd=run_cwd or d, stdout=subprocess.PIPE,
                            stderr=subprocess.PIPE, timeout=8)
     except subprocess.TimeoutExpired:
         return "runtime", "运行超时", "运行超时"
@@ -326,12 +327,18 @@ def suite_tinycc(base, scc, work):
             r.total -= 1
             continue
         expected_text = exp_file.read_bytes().replace(b"\r\n", b"\n")
-        # 对齐 TinyCC tests/tests2/Makefile 中的 31_args.test ARGS 设置。
-        run_args = ["arg1", "arg2", "arg3", "arg4", "arg5"] if src.stem == "31_args" else []
+        # 对齐 TinyCC tests/tests2/Makefile 中的 ARGS 设置。
+        run_args = []
+        run_cwd = None
+        if src.stem == "31_args":
+            run_args = ["arg1", "arg2", "arg3", "arg4", "arg5"]
+        elif src.stem == "46_grep":
+            run_args = [r"[^* ]*[:a:d: ]+\:\*-/: $", "46_grep.c"]
+            run_cwd = root
         st, kind, reason = run_positive_case(
             scc, work, "tcc_" + src.stem, src,
             expected_fn=lambda t=expected_text: (0, t), run_args=run_args,
-            tinycc_diff=True)
+            tinycc_diff=True, run_cwd=run_cwd)
         if st == "pass":
             r.passed += 1
         else:
