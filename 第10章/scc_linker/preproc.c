@@ -1665,7 +1665,6 @@ FILE *preprocess_open(const char *fname){
     define_macro("__alignof _Alignof", 1, "<builtin>");
     define_macro("__builtin_expect(x,y) (x)", 1, "<builtin>");
     define_macro("__builtin_constant_p(x) 0", 1, "<builtin>");
-    define_macro("__attribute__(x)", 1, "<builtin>");
     define_macro("__attribute(x)", 1, "<builtin>");
     define_macro("__extension__", 1, "<builtin>");
     define_macro("__has_include(x) 0", 1, "<builtin>");

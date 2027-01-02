@@ -819,6 +819,7 @@ void init_lex()
 	{KW_ALIGNAS,	NULL,	"_Alignas",	NULL,	NULL},
 	{KW_ATOMIC,	NULL,	"_Atomic",	NULL,	NULL},
 	{KW_BOOL,	NULL,	"_Bool",	NULL,	NULL},
+	{KW_ATTRIBUTE,	NULL,	"__attribute__",	NULL,	NULL},
 	{0,				NULL,	NULL,	NULL,		NULL}
 	};
 

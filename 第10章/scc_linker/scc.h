@@ -145,6 +145,7 @@ enum e_TokenCode
 	KW_ALIGNAS,		// _Alignas关键字
 	KW_ATOMIC,		// _Atomic关键字
 	KW_BOOL,		// _Bool关键字
+	KW_ATTRIBUTE,		// GNU __attribute__关键字
 
 	/* 标识符 */
 	TK_IDENT
@@ -267,6 +268,7 @@ typedef struct Symbol
     int bit_width;              // 位域宽度，0 表示普通成员
     int old_style;              // K&R 旧式函数定义中尚未给出类型声明的形参
     int flex_extra;             // 结构体灵活数组成员初始化时额外分配的对象存储字节数
+    int packed;                 // 结构体/联合体带 __attribute__((packed))
 } Symbol;
 
 extern Type char_pointer_type, int_type,default_func_type;

@@ -393,3 +393,11 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 - GNU 范围指示符的全局/静态聚合初始化支持花括号聚合、字符串与复合字面量：解析首个元素后复制初始化字节及数据重定位到范围内其余元素；自动存储继续使用 token 捕获重放。
 - 新增回归 `tests/scc_suite/advanced/57_kr_oldstyle_func.c`（旧式定义、`float` 提升、已有 float 原型、块作用域函数声明后置定义）、`58_range_init_aggregate.c`（静态结构体/二维数组范围聚合初值）；PE 下两用例仅编译/链接验证。
 - 影响：TinyCC tests2 `107→108/150`（`compile_fail` 16→15），wacc `101/101`、chibicc `28/41`、c-testsuite `220/220` 不变，tests/scc_suite `71→73/73`，多套件合计 `527/583→530/585`（90.6%）；PE `run_scc_suite.sh` `81/85→83/87`（4 项既有 PE 限制不变）。
+
+本轮修复（多测试集覆盖：GNU `packed`/`aligned` 属性与符号初始化）：
+
+- 词法新增 `KW_ATTRIBUTE` 识别 `__attribute__`，预处理器不再把 `__attribute__(x)` 整体剥离；语法层解析 GNU 属性列表并保留 `packed` 与 `aligned(N)`，其余属性继续忽略。
+- 支持结构体/联合体定义体前与体后、`typedef`、类型名/`_Alignas`、声明符前后、参数及标签处独立属性语句；`packed` 结构体/联合体按 1 字节成员对齐重排偏移并缩紧大小，`aligned(N)` 提升结构体对齐并圆整大小。修复 `(ATTR *)(void)` 抽象声明符分组被误判为参数列表，以及 `type_specifier` 对仅含属性声明和标签属性语句的处理。
+- 修复 `sym_direct_push` 未初始化 `Symbol` 新增字段及既有 `r`/`flex_extra`/`prev_tok` 字段导致的非确定性布局（曾有测试随机按 packed 布局运行崩溃）。
+- 新增回归 `tests/scc_suite/advanced/59_gnu_attributes_layout.c`，覆盖 packed 结构体前后置属性、packed typedef、aligned 结构体、类型名属性、局部变量后缀属性与标签属性语句。
+- 影响：chibicc `attribute.c` 由运行失败转为通过（`28→29/41`）；TinyCC `95_bitfields.c`、`95_bitfields_ms.c` 由编译失败推进到输出差异（`compile_fail` `15→13`），`102_alignas.c` 运行输出已为 `1 1 1 1`（期望包含 TinyCC 自身告警行，脚本仍计输出差异）；c-testsuite 保持 `220/220`；`tests/scc_suite` `73→74`、wacc `101/101`；多套件合计 `530/585→532/586`（新增回归后）；PE `run_scc_suite.sh` `83/87→84/88`（4 项既有 PE 限制不变）。

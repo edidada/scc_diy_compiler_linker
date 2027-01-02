@@ -2295,7 +2295,8 @@ static int token_starts_type_name(int t)
 	    t == KW_SIGNED || t == KW_UNSIGNED || t == KW_LONG ||
 	    t == KW_SHORT || t == KW_INT || t == KW_CHAR || t == KW_BOOL || t == KW_VOID ||
 	    t == KW_FLOAT || t == KW_DOUBLE || t == KW_STRUCT || t == KW_UNION ||
-	    t == KW_ENUM || t == KW_TYPEOF || t == KW_TYPEOF_ALT || t == KW_TYPEOF_ALT2)
+	    t == KW_ENUM || t == KW_TYPEOF || t == KW_TYPEOF_ALT || t == KW_TYPEOF_ALT2 ||
+	    t == KW_ATTRIBUTE)
 		return 1;
 	if (t >= TK_IDENT && token_is_typedef(t))
 		return 1;
@@ -2372,11 +2373,132 @@ static void alignas_specifier(int *align_out)
 		*align_out = align;
 }
 
+typedef struct GnuAttr
+{
+	int packed;
+	int align;
+} GnuAttr;
+
+static void gnu_attr_merge(GnuAttr *dst, GnuAttr *src)
+{
+	if (src->packed)
+		dst->packed = 1;
+	if (src->align > dst->align)
+		dst->align = src->align;
+}
+
+static void gnu_attr_skip_to_close_paren(void)
+{
+	int depth = 0;
+	while (token != TK_EOF)
+	{
+		if (token == TK_OPENPA)
+			depth++;
+		else if (token == TK_CLOSEPA)
+		{
+			if (depth == 0)
+				break;
+			depth--;
+		}
+		get_token();
+	}
+}
+
+/* Parse GNU __attribute__((...)) sequences, preserving only the attributes
+ * that affect object layout here (packed and aligned).  All other attributes
+ * are parsed and ignored so declarations remain accepted. */
+static void parse_gnu_attributes(GnuAttr *out)
+{
+	while (token == KW_ATTRIBUTE)
+	{
+		int double_paren = 0;
+		get_token();
+		if (token != TK_OPENPA)
+			continue;
+		get_token();
+		if (token == TK_OPENPA)
+		{
+			double_paren = 1;
+			get_token();
+		}
+		while (token != TK_EOF && token != TK_CLOSEPA)
+		{
+			const char *name;
+			int is_packed, is_aligned;
+			if (token == TK_COMMA)
+			{
+				get_token();
+				continue;
+			}
+			if (token < TK_IDENT)
+			{
+				if (token == TK_OPENPA)
+				{
+					get_token();
+					gnu_attr_skip_to_close_paren();
+					if (token == TK_CLOSEPA)
+						get_token();
+				}
+				else
+					get_token();
+				continue;
+			}
+			name = get_tkstr(token);
+			is_packed = name && (!strcmp(name, "packed") || !strcmp(name, "__packed__"));
+			is_aligned = name && (!strcmp(name, "aligned") || !strcmp(name, "__aligned__"));
+			get_token();
+			if (is_packed)
+				out->packed = 1;
+			else if (is_aligned && token == TK_OPENPA)
+			{
+				long long cv = 0;
+				get_token();
+				if (try_const_expr(&cv))
+				{
+					if (cv > 0 && (int)cv > out->align)
+						out->align = (int)cv;
+					if (token == TK_CLOSEPA)
+						get_token();
+				}
+				else
+				{
+					gnu_attr_skip_to_close_paren();
+					if (token == TK_CLOSEPA)
+						get_token();
+				}
+				continue;
+			}
+			if (token == TK_OPENPA)
+			{
+				get_token();
+				gnu_attr_skip_to_close_paren();
+				if (token == TK_CLOSEPA)
+					get_token();
+			}
+		}
+		if (token == TK_CLOSEPA)
+			get_token();
+		if (double_paren && token == TK_CLOSEPA)
+			get_token();
+	}
+}
+
+static void consume_type_attributes(Type *type)
+{
+	while (token == KW_ATTRIBUTE)
+	{
+		GnuAttr ga = {0, 0};
+		parse_gnu_attributes(&ga);
+		if (ga.align > type->align)
+			type->align = ga.align;
+	}
+}
+
 int type_specifier(Type *type)
 {
 	int base = 0, saw = 0, is_long = 0;
 	int qual = 0, is_unsigned = 0, is_signed = 0, is_bool = 0;
-	int align_req = 0;
+	int align_req = 0, saw_attr = 0;
 	Type type1;
 	type->ref = NULL;
 	type->align = 0;
@@ -2394,6 +2516,15 @@ int type_specifier(Type *type)
 		if (token == KW_ALIGNAS)
 		{
 			alignas_specifier(&align_req);
+			continue;
+		}
+		if (token == KW_ATTRIBUTE)
+		{
+			GnuAttr ga = {0, 0};
+			parse_gnu_attributes(&ga);
+			saw_attr = 1;
+			if (ga.align > align_req)
+				align_req = ga.align;
 			continue;
 		}
 		if (token == KW_INLINE || token == KW_NORETURN || token == KW_THREAD_LOCAL ||
@@ -2501,6 +2632,7 @@ int type_specifier(Type *type)
 			typeof_specifier(&type1, qual);
 			*type = type1;
 			if (align_req > type->align) type->align = align_req;
+			consume_type_attributes(type);
 			return 1;
 		}
 		if ((token == KW_STRUCT || token == KW_UNION) && !saw)
@@ -2510,6 +2642,7 @@ int type_specifier(Type *type)
 			type->t |= qual;
 			if (align_req > type->align) type->align = align_req;
 			skip_type_qualifiers();
+			consume_type_attributes(type);
 			return 1;
 		}
 		if (token == KW_ENUM)
@@ -2519,6 +2652,7 @@ int type_specifier(Type *type)
 			type->t |= qual;
 			if (align_req > type->align) type->align = align_req;
 			skip_type_qualifiers();
+			consume_type_attributes(type);
 			return 1;
 		}
 		if (token >= TK_IDENT && token_is_typedef(token) && !saw)
@@ -2530,14 +2664,15 @@ int type_specifier(Type *type)
 			syntax_state = SNTX_SP;
 			get_token();
 			skip_type_qualifiers();
+			consume_type_attributes(type);
 			return 1;
 		}
 		break;
 	}
 	if (!saw)
 	{
-		/* 仅带限定符/对齐说明符的类型名或声明：隐式 int。 */
-		if (qual || align_req)
+		/* 仅带限定符/对齐说明符/属性的类型名或声明：隐式 int。 */
+		if (qual || align_req || saw_attr)
 		{
 			type->t = T_INT | qual;
 			type->ref = NULL;
@@ -2576,7 +2711,54 @@ int type_specifier(Type *type)
  **********************************************************/
 static int struct_decl_is_union;
 static int struct_decl_maxsize;
+static int struct_decl_is_packed;
 static int anon_group_next_id;
+
+static void relayout_struct_type(Type *type)
+{
+	Symbol *s = type ? type->ref : NULL;
+	Symbol *m;
+	int maxalign = 1, offset = 0, maxsize = 0;
+	int is_union = type && ((type->t & T_BTYPE) == T_UNION);
+	if (!s)
+		return;
+	for (m = s->next; m; m = m->next)
+	{
+		int size, align;
+		size = type_size(&m->type, &align);
+		if ((m->type.t & T_ARRAY) && m->type.ref && m->type.ref->c < 0)
+			size = 0;
+		if (align < 1)
+			align = 1;
+		if (s->packed && m->type.align <= 0)
+			align = 1;
+		if (align > maxalign)
+			maxalign = align;
+		if (is_union)
+		{
+			m->c = 0;
+			if (size > maxsize)
+				maxsize = size;
+		}
+		else
+		{
+			offset = calc_align(offset, align);
+			m->c = offset;
+			offset += size;
+		}
+	}
+	s->r = maxalign;
+	s->c = calc_align(is_union ? maxsize : offset, maxalign);
+}
+
+static void apply_struct_alignment(Symbol *s, int align)
+{
+	if (!s || align <= 0)
+		return;
+	if (align > s->r)
+		s->r = align;
+	s->c = calc_align(s->c, s->r);
+}
 
 void struct_specifier(Type *type)
 {
@@ -2584,14 +2766,25 @@ void struct_specifier(Type *type)
 	int v = 0;
 	Symbol *s = NULL;
 	Type type1;
+	GnuAttr pre_attr = {0, 0};
+	GnuAttr post_attr = {0, 0};
+	GnuAttr all_attr = {0, 0};
 
 	type->align = 0;
 	type1.align = 0;
 	get_token();
+	if (token == KW_ATTRIBUTE)
+		parse_gnu_attributes(&pre_attr);
 	if (token >= TK_IDENT)
 	{
 		v = token;
 		get_token();
+	}
+	if (token == KW_ATTRIBUTE)
+	{
+		GnuAttr ga = {0, 0};
+		parse_gnu_attributes(&ga);
+		gnu_attr_merge(&pre_attr, &ga);
 	}
 	if (token == TK_BEGIN)
 	{
@@ -2615,7 +2808,20 @@ void struct_specifier(Type *type)
 		}
 		type->t = is_union ? T_UNION : T_STRUCT;
 		type->ref = s;
+		if (pre_attr.packed)
+			s->packed = 1;
 		struct_declaration_list(type);
+		if (token == KW_ATTRIBUTE)
+			parse_gnu_attributes(&post_attr);
+		all_attr = pre_attr;
+		gnu_attr_merge(&all_attr, &post_attr);
+		if (all_attr.packed && !s->packed)
+		{
+			s->packed = 1;
+			relayout_struct_type(type);
+		}
+		if (all_attr.align > 0)
+			apply_struct_alignment(s, all_attr.align);
 	}
 	else
 	{
@@ -2631,6 +2837,14 @@ void struct_specifier(Type *type)
 		}
 		type->t = is_union ? T_UNION : T_STRUCT;
 		type->ref = s;
+		if (token == KW_ATTRIBUTE)
+		{
+			GnuAttr ga = {0, 0};
+			parse_gnu_attributes(&ga);
+			gnu_attr_merge(&pre_attr, &ga);
+		}
+		if (pre_attr.align > type->align)
+			type->align = pre_attr.align;
 	}
 }
 
@@ -2642,6 +2856,7 @@ void struct_declaration_list(Type *type)
 	int maxalign, offset;
 	int old_union = struct_decl_is_union;
 	int old_maxsize = struct_decl_maxsize;
+	int old_packed = struct_decl_is_packed;
 	int my_union;
 	Symbol *s, **ps;
 
@@ -2654,6 +2869,7 @@ void struct_declaration_list(Type *type)
 	my_union = ((type->t & T_BTYPE) == T_UNION);
 	struct_decl_is_union = my_union;
 	struct_decl_maxsize = 0;
+	struct_decl_is_packed = (s && s->packed);
 	s->next = NULL;
 	ps = &s->next;
 	while (token != TK_END && token != TK_EOF)
@@ -2670,6 +2886,7 @@ void struct_declaration_list(Type *type)
 	s->r = maxalign;
 	struct_decl_is_union = old_union;
 	struct_decl_maxsize = old_maxsize;
+	struct_decl_is_packed = old_packed;
 }
 
 static long long parse_bitfield_width(void)
@@ -2702,6 +2919,8 @@ void struct_declaration(int *maxalign,int *offset,Symbol ***ps)
 		Symbol *child = btype.ref;
 		size = type_size(&btype, &align);
 		if (align < 1)
+			align = 1;
+		if (struct_decl_is_packed && btype.align <= 0)
 			align = 1;
 		if (align > *maxalign)
 			*maxalign = align;
@@ -2770,6 +2989,8 @@ void struct_declaration(int *maxalign,int *offset,Symbol ***ps)
 				size = 0; /* flexible array member */
 			if (force_align & ALIGN_SET)
 				align = force_align & ~ALIGN_SET;
+			else if (struct_decl_is_packed && type1.align <= 0)
+				align = 1;
 			if (align < 1)
 				align = 1;
 			if (align > *maxalign)
@@ -2819,6 +3040,8 @@ typedef struct DeclNode
 	int func_call;
 	int qual;
 	int variadic;
+	int attr_align;
+	int attr_packed;
 	Symbol *params;
 	struct DeclNode *child;
 } DeclNode;
@@ -3950,6 +4173,8 @@ static void parse_param_list(Symbol **out_params, int *fc, int *out_variadic)
 			int pending_align = pt.align;
 			pt.align = 0;
 			apply_decl_node(dn, &pt, &result);
+			if (dn && dn->attr_align > result.align)
+				result.align = dn->attr_align;
 			if (pending_align > result.align)
 				result.align = pending_align;
 		}
@@ -4025,11 +4250,19 @@ static DeclNode *parse_decl_node(int allow_abstract, int *force_align)
 	DeclNode *node;
 	int stars = 0, fc = KW_CDECL, name = 0, n, i;
 	int star_qual[16];
+	GnuAttr lead_attr = {0, 0};
 
 	if (force_align)
 		*force_align = 1;
 	for (;;)
 	{
+		if (token == KW_ATTRIBUTE)
+		{
+			GnuAttr ga = {0, 0};
+			parse_gnu_attributes(&ga);
+			gnu_attr_merge(&lead_attr, &ga);
+			continue;
+		}
 		if (token == TK_STAR)
 		{
 			int q = 0;
@@ -4167,6 +4400,17 @@ static DeclNode *parse_decl_node(int allow_abstract, int *force_align)
 		pn->qual = (i < 16) ? star_qual[i] : 0;
 		node = pn;
 	}
+	while (token == KW_ATTRIBUTE)
+	{
+		GnuAttr ga = {0, 0};
+		parse_gnu_attributes(&ga);
+		gnu_attr_merge(&lead_attr, &ga);
+	}
+	if (node)
+	{
+		node->attr_align = lead_attr.align;
+		node->attr_packed = lead_attr.packed;
+	}
 	return node;
 }
 
@@ -4178,6 +4422,8 @@ void declarator(Type *type, int *v, int *force_align)
 	type->align = 0;
 	node = parse_decl_node(0, force_align);
 	apply_decl_node(node, type, &result);
+	if (node && node->attr_align > result.align)
+		result.align = node->attr_align;
 	if (pending_align > result.align)
 		result.align = pending_align;
 	*type = result;
@@ -4191,6 +4437,8 @@ void abstract_declarator(Type *type)
 	Type result;
 	node = parse_decl_node(1, NULL);
 	apply_decl_node(node, type, &result);
+	if (node && node->attr_align > result.align)
+		result.align = node->attr_align;
 	*type = result;
 }
 
@@ -4662,6 +4910,7 @@ int is_type_specifier(int v)
 	case KW_REGISTER:
 	case KW_ALIGNAS:
 	case KW_ATOMIC:
+	case KW_ATTRIBUTE:
 		return 1;
 	default:
 		break;
@@ -4723,7 +4972,16 @@ void statement(int *bsym, int *csym)
 		default_statement(bsym,csym);
 		break;
 	default:
-		if (token >= TK_IDENT && peek_next_token() == TK_COLON)
+		if (token == KW_ATTRIBUTE)
+		{
+			GnuAttr ga = {0, 0};
+			parse_gnu_attributes(&ga);
+			if (token == TK_SEMICOLON)
+				get_token();
+			else
+				expression_statement();
+		}
+		else if (token >= TK_IDENT && peek_next_token() == TK_COLON)
 			label_statement(bsym, csym);
 		else
 			expression_statement();

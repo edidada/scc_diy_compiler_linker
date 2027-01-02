@@ -48,8 +48,12 @@ Symbol *sym_direct_push(Stack *ss, int v, Type *type, int c)
     s.init_skip = 0;
     s.anon_group = 0;
     s.anon_group_union = 0;
+    s.r = 0;
     s.bit_width = 0;
     s.old_style = 0;
+    s.flex_extra = 0;
+    s.packed = 0;
+    s.prev_tok = NULL;
     s.next = NULL;
 	p = (Symbol*)stack_push(ss,&s,sizeof(Symbol));
     return p;
