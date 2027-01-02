@@ -808,7 +808,8 @@ static const char *builtin_header(const char *name){
         "int setjmp(jmp_buf env);\nvoid longjmp(jmp_buf env, int val);\n"
         "int __sigsetjmp(sigjmp_buf env, int savemask);\n#define sigsetjmp(env,savemask) __sigsetjmp(env,savemask)\nvoid siglongjmp(sigjmp_buf env, int val);\n";
     if(!strcmp(name,"pthread.h")) return
-        "#define NULL 0\ntypedef unsigned long pthread_t;\ntypedef unsigned int pthread_key_t;\n"
+        "#define NULL 0\ntypedef unsigned long size_t;\n"
+        "typedef unsigned long pthread_t;\ntypedef unsigned int pthread_key_t;\n"
         "typedef union { char __size[56]; long __al; } pthread_attr_t;\n"
         "typedef union { char __size[40]; long __al; } pthread_mutex_t;\n"
         "typedef union { char __size[48]; long __al; } pthread_cond_t;\n"
@@ -982,6 +983,23 @@ static int line_has_unclosed_macro(const char *line){
     return 0;
 }
 
+static void apply_line_marker(int newline, char *rest, int *logical_line,
+                              const char **cur_file, const char *display){
+    if(newline>0) *logical_line=newline-1;
+    while(*rest==' '||*rest=='\t') rest++;
+    if(*rest=='"'){
+        PBuf fb; pb_init(&fb); char *r=rest+1;
+        while(*r && *r!='"'){
+            if(*r=='\\' && r[1]){ r++; pb_ch(&fb,*r++); }
+            else pb_ch(&fb,*r++);
+        }
+        if(*r=='"' && fb.len>0){
+            if(*cur_file!=display) free((void *)*cur_file);
+            *cur_file=pb_take(&fb); pp_file=*cur_file;
+        } else { free(fb.s); }
+    }
+}
+
 static void process_text(const char *text, FILE *out, const char *display, int depth){
     if(depth>32){ pp_file=display; error("头文件包含层次过深"); return; }
     Cond stack[64]; int sp=0; int active=1; int logical_line=1;
@@ -1039,6 +1057,11 @@ static void process_text(const char *text, FILE *out, const char *display, int d
             int rl=strlen(rest); while(rl>0 && (rest[rl-1]=='\r'||rest[rl-1]==' '||rest[rl-1]=='\t')) rest[--rl]=0;
             if(!dir[0]){
                 /* ISO C null directive: a lone # is ignored. */
+                fputs("\r\n",out);
+            } else if(dir[0]>='0' && dir[0]<='9'){
+                /* GNU line marker: # 200 "file" [flags...] */
+                if(cur_active) apply_line_marker((int)strtol(dir,NULL,10),rest,
+                                                &logical_line,&cur_file,display);
                 fputs("\r\n",out);
             } else if(!strcmp(dir,"if") || !strcmp(dir,"ifdef") || !strcmp(dir,"ifndef")){
                 int parent=active, cond=0;
@@ -1104,19 +1127,7 @@ static void process_text(const char *text, FILE *out, const char *display, int d
                     char *s=ex.s; while(*s==' '||*s=='\t') s++;
                     char *endp=s;
                     long newline=strtol(s,&endp,10);
-                    if(endp>s && newline>0) logical_line=(int)newline-1;
-                    while(*endp==' '||*endp=='\t') endp++;
-                    if(*endp=='"'){
-                        PBuf fb; pb_init(&fb); char *r=endp+1;
-                        while(*r && *r!='"'){
-                            if(*r=='\\' && r[1]){ r++; pb_ch(&fb,*r++); }
-                            else pb_ch(&fb,*r++);
-                        }
-                        if(*r=='"' && fb.len>0){
-                            if(cur_file!=display) free((void *)cur_file);
-                            cur_file=pb_take(&fb); pp_file=cur_file;
-                        } else { free(fb.s); }
-                    }
+                    apply_line_marker((int)newline,endp,&logical_line,&cur_file,display);
                     free(ex.s);
                     fputs("\r\n",out);
                 } else if(!strcmp(dir,"pragma")){
@@ -1372,6 +1383,7 @@ FILE *preprocess_open(const char *fname){
     define_macro("__SCC_PE__ 1", 1, "<builtin>");
 #endif
     define_macro("__LP64__ 1", 1, "<builtin>");
+    define_macro("__SIZEOF_POINTER__ 8", 1, "<builtin>");
     define_macro("__x86_64__ 1", 1, "<builtin>");
     define_macro("__linux__ 1", 1, "<builtin>");
     define_macro("__STDC__ 1", 1, "<builtin>");

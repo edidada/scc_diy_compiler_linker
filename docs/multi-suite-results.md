@@ -14,19 +14,27 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 57 | 57 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 58 | 58 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 101 | 22 | 14 | 13 | 3 |
+| `tinycc/tests/tests2` | 150 | 101 | 21 | 14 | 14 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| `chibicc/test` | 41 | 24 | 6 | 3 | 8 | 0 |
-| **合计** | **569** | **503** | **28** | **17** | **22** | **3** |
+| `chibicc/test` | 41 | 24 | 5 | 3 | 9 | 0 |
+| **合计** | **570** | **504** | **26** | **17** | **23** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
-- tinycc/tests2：输出不匹配（13，含 `102_alignas.c` 的 `_Alignas` 实际对齐语义、`cleanup`/构造器/backtrace/VLA 重用/浮点字面量等真实差异）、链接失败（14，含 `113_btdll.c` 缺 `tcc_backtrace`，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、缺少标识符或常量（4）、无效类型标识符（4，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、未声明 `'n'`（2，VLA 参数作用域/类型）、其余编译/类型错误若干（含 `size_t`、computed goto/label、复合字面量等）。
+- tinycc/tests2：输出不匹配（14，含 `102_alignas.c` 的 `_Alignas` 实际对齐语义、`cleanup`/构造器/backtrace/VLA 重用/浮点字面量、`144_tls.c` 的线程局部存储行为差异等）、链接失败（14，含 `113_btdll.c` 缺 `tcc_backtrace`，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、缺少标识符或常量（4）、无效类型标识符（3，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、未声明 `'n'`（2，VLA 参数作用域/类型）、其余编译/类型错误若干（含 computed goto/label、复合字面量等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
-- chibicc/test：41 项通过 24 项（本轮新增 `float.c`）；编译失败 6（`asm`、`__va_area__`、全局常量初始化、`# 200` 行标记、typedef 名与标签同名等），链接失败 3（`alloca`、原子符号、common 重复定义），运行失败 8（`_Alignas` 对齐、属性、位域布局、局部栈布局指针差、`typeof`/类型提升差异、VLA、可变参数、TLS 行为等）。
+- chibicc/test：41 项通过 24 项；编译失败 5（`asm`、`__va_area__`、全局常量初始化、typedef 名与标签同名等），链接失败 3（`alloca`、原子符号、common 重复定义），运行失败 9（`_Alignas` 对齐、属性、位域布局、局部栈布局指针差、`typeof`/类型提升差异、VLA、可变参数、TLS 行为、`line.c` 非标准 `#line` 行号期望等）。
+
+本轮修复（M6 预处理器与标准头：GNU 行标记、`pthread.h` 的 `size_t` 与 `__SIZEOF_POINTER__`）：
+
+- 预处理器支持 GNU 预处理行标记 `# 200 "file" [flags...]`：将数字识别为行控制而非未知指令，更新逻辑行号与虚拟文件名，后续 `__LINE__`/`__FILE__` 和 `#if __LINE__` 均使用更新后的值；无文件名时保留当前虚拟文件名，忽略尾部标志位。复用与 `#line` 共享的 `apply_line_marker()` 解析可选文件名与转义。修复 chibicc `line.c` 的预处理/编译阻塞（随后在运行时因该用例要求 `#line N` 后下一行为 `N+1` 的非标准语义而失败）。
+- 内置 `pthread.h` 补充标准 `typedef unsigned long size_t;`，使直接包含 `pthread.h` 的线程用例不再因缺少 `size_t` 声明停在编译阶段；TinyCC `144_tls.c` 从编译失败推进到输出阶段（当前 `_Thread_local` 仍按普通全局存储处理，线程隔离行为待后端实现）。
+- 预定义宏补齐 `__SIZEOF_POINTER__ 8`，与 `__LP64__`/`__x86_64__` 一致，支持条件编译选择 64 位格式串和尺寸分支。
+- 新增回归 `tests/scc_suite/advanced/43_gnu_linemarker_headers.c`，覆盖 `#line` 与 GNU 行标记切换、无文件名行标记保留虚拟文件、`#if __LINE__` 验证、`pthread.h` 提供的 `size_t`/`pthread_t` 尺寸和 `__SIZEOF_POINTER__`；ELF 执行与 PE compile/link-only 均通过。
+- 影响：c-testsuite 保持 `220/220`；`tests/scc_suite` `57→58`；TinyCC tests2 编译失败 `22→21`（`144_tls.c` 推进到输出不匹配），通过数保持 `101/150`；wacc 保持 `101/101`；chibicc 编译失败 `6→5`（`line.c` 推进到运行时失败），通过数保持 `24/41`；多套件合计 `503/569→504/570`；PE `run_scc_suite.sh` `67/71→68/72`（4 项既有 PE 限制不变）。
 
 本轮修复（多测试集覆盖：无符号 64 位整数转浮点与 NaN 比较语义）：
 
