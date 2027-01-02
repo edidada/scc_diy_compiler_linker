@@ -44,6 +44,8 @@
 - M6 词法与预处理补充（UTF-8 扩展标识符：预处理 token 切分将非 ASCII 字节视为标识符组成并在重扫输出中保持原字节序列，词法层支持 UTF-8 标识符及含 UTF-8 名称的对象/函数宏）：c-testsuite 保持 `220/220`；`tests/scc_suite` 43→44；TinyCC tests2 `98→99/150`（`83_utf8_in_identifiers.c` 通过）；wacc 101/101；多套件合计 `462/514→464/515`；PE `run_scc_suite.sh` 53/57→54/58（4 项既有 PE 限制不变）。
 - M7/M8 类型与声明补充（`typeof`/`__typeof__` 类型区分符、不完整数组暂定定义存储、typedef 数组描述符独立克隆与各声明长度分别推断、不完整数组类型复合字面量长度推断与数组左值退化）：c-testsuite 保持 `220/220`；`tests/scc_suite` 44→45；TinyCC tests2 `99→100/150`（`39_typedef.c` 通过）；wacc 101/101；多套件合计 `464/515→466/516`；PE `run_scc_suite.sh` 54/58→55/59（4 项既有 PE 限制不变）。
 
+- M6 预处理器与标准头补充（动态 `__DATE__`/`__TIME__`/`__TIMESTAMP__`/`__BASE_FILE__`、C23 `__VA_OPT__`、GNU `, ## __VA_ARGS__` 空实参、字符串化空白传递、`stdalign.h`/`stdnoreturn.h` 与 `stdbool.h` `_Bool` 映射）后：c-testsuite 保持 `220/220`；`tests/scc_suite` 46→47；chibicc `8→11/41`（`macro.c`、`pragma-once.c`、`stdhdr.c` 通过）；TinyCC tests2 保持 100/150，wacc 101/101，多套件合计 `475/558→479/559`；PE `run_scc_suite.sh` 56/60→57/61（4 项既有 PE 限制不变）。
+
 ## 里程碑
 
 ### M6 预处理器与标准头

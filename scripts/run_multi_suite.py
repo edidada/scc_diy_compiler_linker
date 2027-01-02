@@ -60,10 +60,11 @@ def link_flags():
     return ["-no-pie"]
 
 
-def run_scc_compile(scc, src, obj, cwd, timeout=15):
-    """直接用源码绝对路径调用 SCC，保留同目录相对 #include 的解析能力。"""
+def run_scc_compile(scc, src, obj, cwd, timeout=15, source_arg=None):
+    """默认用源码绝对路径调用 SCC；个别套件可按官方 harness 传入相对路径。"""
     local = Path(src).resolve()
-    rc, out, err = sh([str(scc), "-o", str(obj), "-c", str(local)],
+    arg = source_arg if source_arg is not None else str(local)
+    rc, out, err = sh([str(scc), "-o", str(obj), "-c", arg],
                       cwd=cwd, timeout=timeout)
     if rc == 124:
         return False, "compile-timeout"
@@ -198,14 +199,15 @@ def tinycc_output_equal(got_bytes, exp_bytes):
 
 
 def run_positive_case(scc, work, case_name, src, expected_fn=None,
-                      extra_objs=None, run_args=None, tinycc_diff=False):
+                      extra_objs=None, run_args=None, tinycc_diff=False,
+                      compile_cwd=None, source_arg=None):
     """返回 (status, kind, reason)。status: pass/compile/link/runtime/output。"""
     d = work / case_name.replace("/", "_")
     if d.exists():
         shutil.rmtree(d)
     d.mkdir(parents=True)
     obj = d / "case.o"
-    ok, msg = run_scc_compile(scc, src, obj, d)
+    ok, msg = run_scc_compile(scc, src, obj, compile_cwd or d, source_arg=source_arg)
     if not ok:
         return "compile", classify_compile_error(msg), normalize_reason(msg)
     objs = [obj]
@@ -387,7 +389,8 @@ def suite_chibicc(base, scc, work):
         r.total += 1
         st, kind, reason = run_positive_case(
             scc, work, "chibicc_" + src.stem, src,
-            extra_objs=[common_src])
+            extra_objs=[common_src],
+            compile_cwd=base, source_arg="test/" + src.name)
         if st == "pass":
             r.passed += 1
         else:

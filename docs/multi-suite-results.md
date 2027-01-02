@@ -10,23 +10,33 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，多测试集浮点字面量/sizeof/条件提升轮后）：
+当前基线（macos 分支，M6 预处理器动态预定义宏/__VA_OPT__/标准头轮后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 46 | 46 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 47 | 47 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
 | `tinycc/tests/tests2` | 150 | 100 | 28 | 9 | 13 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| `chibicc/test` | 41 | 8 | 21 | 3 | 9 | 0 |
-| **合计** | **558** | **475** | **49** | **12** | **22** | **3** |
+| `chibicc/test` | 41 | 11 | 18 | 3 | 9 | 0 |
+| **合计** | **559** | **479** | **46** | **12** | **22** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
 - tinycc/tests2：输出不匹配（13，剩余为 `cleanup`/构造器/backtrace/VLA 重用/位域提升等真实差异）、缺少类型区分符（8：`inline`/`_Alignas`/`_Atomic`/`__thread` 等 C11/GNU 声明）、链接失败（9，其中 7 项为缺 `main` 的负向/驱动类用例）、缺少标识符或常量（4）、未声明 `'n'`（2，VLA 参数作用域/类型）、`asm`/`__asm__` 未声明（2）、缺少分号（2）、其余编译/类型错误若干（含 `__FUNCTION__`、computed goto/label、别名、复合字面量、`typeof_unqual` 等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
-- chibicc/test：41 项通过 8 项（`complit.c`、`enum.c`、`generic.c`、`sizeof.c`、`struct.c`、`typeof.c`、`union.c`、`usualconv.c`）；编译失败 21（`_Alignas`/`inline`/`_Thread_local`/`_Noreturn`、`:?` GNU 省略中间值、`__builtin_offsetof`/`__builtin_types_compatible_p`、`__DATE__`、`# 200` 行标记等），链接失败 3（`alloca` 与原子库符号），运行失败 9（位域布局、`_Bool` 语义、语句表达式 `sizeof` 副作用、VLA、可变参数等）。
+- chibicc/test：41 项通过 11 项（新增 `macro.c`、`pragma-once.c`、`stdhdr.c`）；编译失败 18（`_Alignas`/`inline`/`_Thread_local`/`_Noreturn`、`:?` GNU 省略中间值、`__builtin_offsetof`/`__builtin_types_compatible_p`、`# 200` 行标记等），链接失败 3（`alloca` 与原子库符号），运行失败 9（位域布局、`_Bool` 语义、语句表达式 `sizeof` 副作用、VLA、可变参数等）。
+
+本轮修复（M6 预处理器与标准头：动态预定义宏、`__VA_OPT__`、GNU 逗号粘贴与最小标准头）：
+
+- 预处理器新增动态预定义宏 `__DATE__`、`__TIME__`、`__TIMESTAMP__`、`__BASE_FILE__`，使用本地编译时间生成标准格式字符串并维持 `__LINE__`/`__FILE__` 既有行为；`#ifdef`/`#ifndef` 与 `#if defined(...)` 同步识别这些动态宏。
+- 宏展开实现 C23/GNU `__VA_OPT__(...)`：可变实参为空时整段删除，存在实参时展开括号内 token（内部仍正常进行参数与 `__VA_ARGS__` 替换）；区分 GNU `, ## __VA_ARGS__` 空可变实参删除逗号与普通空实参粘贴占位，不再误删普通空参数前的逗号。
+- 修复参数替换与宏展开结果的前导空白传递，`#` 字符串化保留宏体参数前空白（`M14(bar)` 得 `"bar. foo"`），并支持 `#include "test/..."` 相对当前工作目录回退搜索。
+- 补齐内置最小标准头 `stdalign.h`（`alignas`/`alignof` 映射）与 `stdnoreturn.h`（`noreturn` 映射），`stdbool.h` 使用 `_Bool` 并定义 `__bool_true_false_are_defined`。
+- `scripts/run_multi_suite.py` 的 chibicc 套件按上游官方方式在 chibicc 根目录用 `test/<file>.c` 相对路径调用 SCC，使 `__FILE__`/`__BASE_FILE__`/`#include "test/..."` 与上游断言一致。
+- 新增回归 `tests/scc_suite/advanced/32_preprocessor_va_opt_headers.c`，覆盖动态预定义宏、`__VA_OPT__` 逗号与表达式、GNU 逗号粘贴、字符串化空白及最小标准头；避开 PE 不支持的自增，PE compile/link-only 回归通过。
+- 影响：c-testsuite 保持 220/220；`tests/scc_suite` 46→47；TinyCC tests2 保持 100/150；wacc 101/101；chibicc `8→11/41`（`macro.c`、`pragma-once.c`、`stdhdr.c` 通过）；多套件合计 475/558→479/559；PE `run_scc_suite.sh` 56/60→57/61（4 项既有 PE 限制不变）。
 
 本轮修复（多测试集覆盖：浮点后缀、`sizeof` 类型、条件运算符整型提升与块作用域声明）：
 

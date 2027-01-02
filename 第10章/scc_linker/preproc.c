@@ -2,6 +2,7 @@
 #include "scc.h"
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 typedef struct PBuf { char *s; int len, cap; } PBuf;
 static void pb_init(PBuf *b){ b->len=0; b->cap=64; b->s=malloc(64); b->s[0]=0; }
@@ -24,6 +25,33 @@ static Macro *macros;
 static const char *pp_file;
 static int pp_line;
 static int pp_counter;
+static char *pp_base_file;
+static int pp_time_ready;
+static char pp_date_buf[16];
+static char pp_time_buf[16];
+static char pp_timestamp_buf[32];
+
+static void pp_init_time_macros(void){
+    static const char *mons[]={"Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"};
+    static const char *days[]={"Sun","Mon","Tue","Wed","Thu","Fri","Sat"};
+    time_t now;
+    struct tm *tm;
+    if(pp_time_ready) return;
+    pp_time_ready=1;
+    now=time(NULL);
+    tm=localtime(&now);
+    if(!tm){ strcpy(pp_date_buf,"Jan  1 1970"); strcpy(pp_time_buf,"00:00:00"); strcpy(pp_timestamp_buf,"Thu Jan  1 00:00:00 1970"); return; }
+    sprintf(pp_date_buf,"%s %2d %04d", mons[tm->tm_mon>0&&tm->tm_mon<12?tm->tm_mon:0], tm->tm_mday, tm->tm_year+1900);
+    sprintf(pp_time_buf,"%02d:%02d:%02d", tm->tm_hour, tm->tm_min, tm->tm_sec);
+    sprintf(pp_timestamp_buf,"%s %s %02d %02d:%02d:%02d %04d",
+            days[tm->tm_wday>=0&&tm->tm_wday<7?tm->tm_wday:0], mons[tm->tm_mon>0&&tm->tm_mon<12?tm->tm_mon:0],
+            tm->tm_mday, tm->tm_hour, tm->tm_min, tm->tm_sec, tm->tm_year+1900);
+}
+static int is_dynamic_predefined(const char *name){
+    return !strcmp(name,"__LINE__") || !strcmp(name,"__FILE__") || !strcmp(name,"__COUNTER__")
+        || !strcmp(name,"__DATE__") || !strcmp(name,"__TIME__") || !strcmp(name,"__TIMESTAMP__")
+        || !strcmp(name,"__BASE_FILE__");
+}
 
 #define MAX_ONCE_FILES 128
 static char *once_files[MAX_ONCE_FILES];
@@ -250,13 +278,23 @@ static void expand_nodes(void *headptr, int line, const char *file){
                 char tmp[32]; sprintf(tmp,"%d",pp_counter++); free(node->text); node->text=xstrdup(tmp);
                 link=&node->next; continue;
             }
+            if(!strcmp(txt,"__DATE__") || !strcmp(txt,"__TIME__") || !strcmp(txt,"__TIMESTAMP__") || !strcmp(txt,"__BASE_FILE__")){
+                const char *val;
+                pp_init_time_macros();
+                if(!strcmp(txt,"__DATE__")) val=pp_date_buf;
+                else if(!strcmp(txt,"__TIME__")) val=pp_time_buf;
+                else if(!strcmp(txt,"__TIMESTAMP__")) val=pp_timestamp_buf;
+                else val=(file&&!strcmp(file,"<builtin>"))?(pp_base_file?pp_base_file:""):(pp_base_file?pp_base_file:(file?file:""));
+                PBuf qb; pb_init(&qb); pb_ch(&qb,'"'); pb_s(&qb,val); pb_ch(&qb,'"');
+                free(node->text); node->text=pb_take(&qb); link=&node->next; continue;
+            }
             Macro *m=macro_find(txt);
             if(m && !dis_has(node->dis,txt)){
                 if(!m->is_func){
                     Dis *base=dis_add(node->dis,m->name);
                     TokVec bt=tokenize_pp(m->body,base);
-                    TokNode *rep=NULL, **rt=&rep; int k;
-                    for(k=0;k<bt.n;k++){ TokNode *nn=tn_make_w(bt.a[k].text,base,bt.a[k].ws); *rt=nn; rt=&nn->next; }
+                    TokNode *rep=NULL, **rt=&rep; int k; int orig_ws=node->ws;
+                    for(k=0;k<bt.n;k++){ TokNode *nn=tn_make_w(bt.a[k].text,base,k==0?orig_ws:bt.a[k].ws); *rt=nn; rt=&nn->next; }
                     tv_free_tokens(&bt);
                     *rt=node->next; *link=rep;
                     free(node->text); free(node);
@@ -304,11 +342,11 @@ static void expand_nodes(void *headptr, int line, const char *file){
                     TokVec rep; tv_init(&rep);
                     expand_macro_body(&rep,m,raw,exp,&va,&va_exp,base,line,file);
                     TokNode *after=close->next;
-                    TokNode *chain=NULL, **rt=&chain;
+                    TokNode *chain=NULL, **rt=&chain; int first_rep=1;
                     for(k=0;k<rep.n;k++){
                         if(rep.a[k].text[0]==0) continue;
-                        TokNode *nn=tn_make_w(rep.a[k].text,rep.a[k].dis,rep.a[k].ws);
-                        *rt=nn; rt=&nn->next;
+                        TokNode *nn=tn_make_w(rep.a[k].text,rep.a[k].dis,first_rep?node->ws:rep.a[k].ws);
+                        first_rep=0; *rt=nn; rt=&nn->next;
                     }
                     *rt=after;
                     TokNode *q=node;
@@ -343,9 +381,28 @@ static int resolve_include_path(const char *inc, const char *curfile, char *out,
 
 static void expand_macro_body(TokVec *out, Macro *m, TokVec *raw, TokVec *expanded,
                               TokVec *va_raw, TokVec *va_exp, Dis *base, int line, const char *file){
-    TokVec body=tokenize_pp(m->body,NULL);
-    TokVec sub; tv_init(&sub);
+    TokVec orig=tokenize_pp(m->body,NULL);
+    TokVec body; tv_init(&body);
     int j;
+    for(j=0;j<orig.n;j++){
+        if(!strcmp(orig.a[j].text,"__VA_OPT__") && j+1<orig.n && !strcmp(orig.a[j+1].text,"(")){
+            int depth=1, k=j+2, start=k;
+            while(k<orig.n && depth>0){
+                if(!strcmp(orig.a[k].text,"(")) depth++;
+                else if(!strcmp(orig.a[k].text,")")) depth--;
+                if(depth>0) k++;
+            }
+            int close=k<orig.n?k:orig.n;
+            if(m->variadic && va_raw && va_raw->n>0){
+                int t; for(t=start;t<close;t++) tv_push(&body,orig.a[t]);
+            }
+            j=close;
+            continue;
+        }
+        tv_push(&body,orig.a[j]);
+    }
+    free(orig.a);
+    TokVec sub; tv_init(&sub);
     for(j=0;j<body.n;j++){
         Tok *bt=&body.a[j];
         if(!strcmp(bt->text,"#") && j+1<body.n){
@@ -368,8 +425,8 @@ static void expand_macro_body(TokVec *out, Macro *m, TokVec *raw, TokVec *expand
             TokVec *src=va_exp;
             int ispaste=(j>0 && !strcmp(body.a[j-1].text,"##")) || (j+1<body.n && !strcmp(body.a[j+1].text,"##"));
             if(ispaste) src=va_raw;
-            if(src->n==0 && ispaste){ Tok st=tok_text("",bt->dis); st.ws=bt->ws; tv_push(&sub,st); }
-            else tv_append(&sub,src,NULL);
+            if(src->n==0 && ispaste){ Tok st=tok_text("\x01",bt->dis); st.ws=bt->ws; tv_push(&sub,st); }
+            else { int before=sub.n; tv_append(&sub,src,NULL); if(sub.n>before) sub.a[before].ws=bt->ws; }
             continue;
         }
         int pi=find_param(m,bt->text);
@@ -378,7 +435,7 @@ static void expand_macro_body(TokVec *out, Macro *m, TokVec *raw, TokVec *expand
             int ispaste=(j>0 && !strcmp(body.a[j-1].text,"##")) || (j+1<body.n && !strcmp(body.a[j+1].text,"##"));
             src=ispaste ? &raw[pi] : &expanded[pi];
             if(src->n==0 && ispaste){ Tok st=tok_text("",bt->dis); st.ws=bt->ws; tv_push(&sub,st); }
-            else tv_append(&sub,src,NULL);
+            else { int before=sub.n; tv_append(&sub,src,NULL); if(sub.n>before) sub.a[before].ws=bt->ws; }
             continue;
         }
         { Tok st=tok_text(bt->text,bt->dis); st.ws=bt->ws; tv_push(&sub,st); }
@@ -389,10 +446,16 @@ static void expand_macro_body(TokVec *out, Macro *m, TokVec *raw, TokVec *expand
             if(res.n>0 && j+1<sub.n){
                 Tok left=res.a[--res.n];
                 Tok right=sub.a[++j];
-                PBuf cb; pb_init(&cb); pb_s(&cb,left.text); pb_s(&cb,right.text);
-                free(left.text);
-                Tok comb; comb.text=pb_take(&cb); comb.dis=left.dis; comb.ws=left.ws;
-                tv_push(&res,comb);
+                if(!strcmp(right.text,"\x01")){
+                    /* GNU extension: , ## __VA_ARGS__ drops the comma when args are empty. */
+                    if(!strcmp(left.text,",")) free(left.text);
+                    else tv_push(&res,left);
+                } else {
+                    PBuf cb; pb_init(&cb); pb_s(&cb,left.text); pb_s(&cb,right.text);
+                    free(left.text);
+                    Tok comb; comb.text=pb_take(&cb); comb.dis=left.dis; comb.ws=left.ws;
+                    tv_push(&res,comb);
+                }
             } else if(j+1<sub.n){
                 { Tok right=sub.a[++j]; Tok rtok=tok_text(right.text,right.dis); rtok.ws=right.ws; tv_push(&res,rtok); }
             }
@@ -401,7 +464,7 @@ static void expand_macro_body(TokVec *out, Macro *m, TokVec *raw, TokVec *expand
         { Tok rtok=tok_text(sub.a[j].text,sub.a[j].dis); rtok.ws=sub.a[j].ws; tv_push(&res,rtok); }
     }
     for(j=0;j<res.n;j++){
-        if(res.a[j].text[0]==0) continue;
+        if(res.a[j].text[0]==0 || res.a[j].text[0]==1) continue;
         res.a[j].dis=dis_union(res.a[j].dis,base);
         tv_push(out,res.a[j]);
     }
@@ -550,7 +613,7 @@ static char *prepare_if_expr(const char *expr,int line,const char *file,const ch
                 int paren=0; if(k<n&&expr[k]=='('){paren=1;k++;while(k<n&&(expr[k]==' '||expr[k]=='\t'))k++;}
                 int a=k; while(k<n&&is_idc(expr[k])) k++;
                 char *nm=xstrndup(expr+a,k-a);
-                int val=macro_find(nm)!=NULL || !strcmp(nm,"__LINE__") || !strcmp(nm,"__FILE__") || !strcmp(nm,"__COUNTER__") || !strcmp(nm,"__has_include") || !strcmp(nm,"__has_include_next");
+                int val=macro_find(nm)!=NULL || is_dynamic_predefined(nm) || !strcmp(nm,"__has_include") || !strcmp(nm,"__has_include_next");
                 free(nm);
                 if(paren){ while(k<n&&(expr[k]==' '||expr[k]=='\t'))k++; if(k<n&&expr[k]==')')k++; }
                 pb_ch(&pre,val?'1':'0'); i=k; free(id); continue;
@@ -696,7 +759,9 @@ static const char *builtin_header(const char *name){
         "#define INT_MAX 2147483647\n#define INT_MIN (-2147483647-1)\n#define UINT_MAX 4294967295U\n"
         "#define LONG_MAX 9223372036854775807L\n#define LONG_MIN (-9223372036854775807L-1)\n#define ULONG_MAX 18446744073709551615UL\n"
         "#define LLONG_MAX 9223372036854775807LL\n#define LLONG_MIN (-9223372036854775807LL-1)\n#define ULLONG_MAX 18446744073709551615ULL\n";
-    if(!strcmp(name,"stdbool.h")) return "#define bool int\n#define true 1\n#define false 0\n";
+    if(!strcmp(name,"stdbool.h")) return "#define bool _Bool\n#define true 1\n#define false 0\n#define __bool_true_false_are_defined 1\n";
+    if(!strcmp(name,"stdalign.h")) return "#define alignas _Alignas\n#define alignof _Alignof\n#define __alignas_is_defined 1\n#define __alignof_is_defined 1\n";
+    if(!strcmp(name,"stdnoreturn.h")) return "#define noreturn _Noreturn\n";
     if(!strcmp(name,"ctype.h")) return
         "int isdigit(int c);\nint isalpha(int c);\nint isalnum(int c);\nint isspace(int c);\n"
         "int islower(int c);\nint isupper(int c);\nint isprint(int c);\nint iscntrl(int c);\n"
@@ -879,6 +944,10 @@ static int resolve_include_path(const char *inc, const char *curfile, char *out,
         normalize_path(raw,out,cap);
         FILE *f=fopen(out,"rb");
         if(f){ fclose(f); return 1; }
+        /* Quote include fallback: resolve against current working directory. */
+        normalize_path(inc,out,cap);
+        f=fopen(out,"rb");
+        if(f){ fclose(f); return 1; }
     }
     return 0;
 }
@@ -976,9 +1045,9 @@ static void process_text(const char *text, FILE *out, const char *display, int d
                 if(parent){
                     if(!strcmp(dir,"if")) cond=eval_if(rest,logical_line,cur_file,display);
                     else if(!strcmp(dir,"ifdef")){
-                        char *r=rest; int a=0; while(r[a]&&is_idc(r[a])) a++; char *nm=xstrndup(r,a); cond=macro_find(nm)!=NULL; free(nm);
+                        char *r=rest; int a=0; while(r[a]&&is_idc(r[a])) a++; char *nm=xstrndup(r,a); cond=macro_find(nm)!=NULL || is_dynamic_predefined(nm); free(nm);
                     } else {
-                        char *r=rest; int a=0; while(r[a]&&is_idc(r[a])) a++; char *nm=xstrndup(r,a); cond=macro_find(nm)==NULL; free(nm);
+                        char *r=rest; int a=0; while(r[a]&&is_idc(r[a])) a++; char *nm=xstrndup(r,a); cond=macro_find(nm)==NULL && !is_dynamic_predefined(nm); free(nm);
                     }
                 }
                 if(sp>=64) { pp_file=display; pp_line=logical_line; error("条件编译嵌套过深"); }
@@ -1161,6 +1230,10 @@ FILE *preprocess_open(const char *fname){
     define_macro("__extension__", 1, "<builtin>");
     define_macro("__has_include(x) 0", 1, "<builtin>");
     define_macro("__has_include_next(x) 0", 1, "<builtin>");
+    if(pp_base_file) free(pp_base_file);
+    pp_base_file=xstrdup(fname?fname:"");
+    pp_time_ready=0;
+    pp_counter=0;
     raw=read_all(fname);
     if(!raw){ printf("cannot open SC source file"); return NULL; }
     char *clean=clean_source(raw); free(raw);
