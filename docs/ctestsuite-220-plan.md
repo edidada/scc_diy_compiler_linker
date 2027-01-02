@@ -39,7 +39,8 @@
 - M6 词法补充（窄/宽字符串字面量中的 C99 通用字符名 `\uXXXX`/`\UXXXXXXXX` 按 UTF-8 编码，宽字符串初始化再解码为对应码点）：c-testsuite 保持 `220/220`；`tests/scc_suite` 38→39；TinyCC tests2 94→95（`97_utf8_string_literal.c` 通过）；wacc 101/101；多套件合计 `453/509→455/510`。
 - M6 预处理补充（`#if` 字符/转义常量、八/十六/二进制整数字面量、短路与条件求值、ISO C 空指令 `#`）：c-testsuite 保持 `220/220`；`tests/scc_suite` 39→40；TinyCC tests2 保持 `95/150`；wacc 101/101；多套件合计 `455/510→456/511`。
 - M7/M8 聚合初始化器补充（通用聚合初始化游标：混合指示符链 `[i].m[j].k`/`[i][j][k]`、指定子对象后的叶级续接、后续指示符重置、按槽位推断不完整数组长度）：c-testsuite 保持 `220/220`；`tests/scc_suite` 40→41；TinyCC tests2 `95→96/150`（`152_designator_chain.c` 通过）；wacc 101/101；多套件合计 `456/511→458/512`；PE `run_scc_suite.sh` 50/54→51/55（4 项既有 PE 限制不变）。
-- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 51/55 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
+- M7/M8 声明补充（C11 `_Static_assert` 关键字与文件/块作用域静态断言声明，常量表达式求值失败时拒绝，复杂类型表达式平衡消费且不产生运行时符号）：c-testsuite 保持 `220/220`；`tests/scc_suite` 41→43；TinyCC tests2 `96→98/150`（`149_parameter_qualifiers.c`、`150_return_qualifiers.c` 通过）；wacc 101/101；多套件合计 `458/512→462/514`；PE `run_scc_suite.sh` 51/55→53/57（4 项既有 PE 限制不变）。
+- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 53/57 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
 
 ## 里程碑
 
@@ -65,6 +66,7 @@
 - [x] 全局/局部初始化器：标量、数组、聚合、嵌套、字符串拼接、数组长度推导；聚合初始化游标支持任意深度混合指示符链与指定子对象后的顺序续接，不完整数组长度按类型感知的标量槽位推断（TinyCC 152_designator_chain）。
 - [x] 复合字面量 `(type){...}`：支持全局静态初始化与函数内局部自动存储，00149/00150 通过。
 - [x] C11 `_Generic` 泛型选择：按控制表达式左值转换/数组与函数退化后的类型匹配关联类型或 `default`，保留指针层级 const 与有符号/无符号字符类型区分，支持 typedef 函数指针与 `long`/`long long` 字面量及算术提升（00219 通过）。
+- [x] C11 `_Static_assert` 声明：文件/块作用域解析，常量表达式可求值时校验真假，含 `_Generic`/`__builtin_types_compatible_p`/`__typeof__` 的合法类型表达式按括号平衡接受且不产生运行时代码（TinyCC 149/150）。
 - [x] `sizeof(expr)`、`sizeof(type)`、`sizeof` 数组退化规则。
 - [x] 数组声明符维度支持 `&&`/`||`/`?:` 常量表达式折叠，并支持最小 VLA 声明解析（00207）。
 - 验收：当前 `FAIL_COMPILE` 中声明/类型类用例全部消除。

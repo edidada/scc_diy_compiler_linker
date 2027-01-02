@@ -4,6 +4,7 @@
 int syntax_state;
 int syntax_level;
 static int global_init_depth;
+static void static_assert_declaration(void);
 
 /***********************************************************
  * 功能:	解析翻译单位
@@ -470,6 +471,12 @@ void external_declaration(int l)
 	int decl_qual = 0;
 	Symbol *sym, *existing;
 	Section *sec = NULL;
+
+	if (token == KW_STATIC_ASSERT)
+	{
+		static_assert_declaration();
+		return;
+	}
 
 	while (token == KW_TYPEDEF || token == KW_STATIC || token == KW_EXTERN ||
 	       token == KW_CONST || token == KW_VOLATILE || token == KW_RESTRICT)
@@ -2224,6 +2231,62 @@ static int try_const_expr(long long *out)
     return 0;
 }
 
+static void skip_static_assert_message(void)
+{
+	if (token == TK_COMMA)
+	{
+		get_token();
+		if (token == TK_CSTR || token >= TK_IDENT)
+			get_token();
+	}
+}
+
+static void static_assert_declaration(void)
+{
+	long long cond = 0;
+	int evaluated = 0;
+
+	get_token(); /* consume _Static_assert */
+	skip(TK_OPENPA);
+	tok_capture_begin();
+	ce_failed = 0;
+	cond = ce_expression();
+	if (!ce_failed && (token == TK_COMMA || token == TK_CLOSEPA))
+	{
+		tok_capture_stop();
+		evaluated = 1;
+	}
+	else
+	{
+		tok_capture_rewind();
+	}
+	if (evaluated)
+	{
+		if (!cond)
+			error("_Static_assert 条件为假");
+		skip_static_assert_message();
+		skip(TK_CLOSEPA);
+	}
+	else
+	{
+		int depth = 1;
+		while (token != TK_EOF && depth > 0)
+		{
+			if (token == TK_OPENPA)
+				depth++;
+			else if (token == TK_CLOSEPA)
+			{
+				depth--;
+				if (depth == 0)
+					break;
+			}
+			get_token();
+		}
+		skip(TK_CLOSEPA);
+	}
+	skip(TK_SEMICOLON);
+}
+
 static DeclNode *parse_decl_node(int allow_abstract, int *force_align);
 
 static DeclNode *decl_node_new(int kind, DeclNode *child)
@@ -2962,6 +3025,7 @@ int is_type_specifier(int v)
 	case KW_CONST:
 	case KW_VOLATILE:
 	case KW_RESTRICT:
+	case KW_STATIC_ASSERT:
 		return 1;
 	default:
 		break;

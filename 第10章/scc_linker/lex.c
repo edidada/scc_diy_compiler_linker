@@ -715,6 +715,7 @@ void init_lex()
 	{KW_CASE,	NULL,		"case",	NULL,	NULL},
 	{KW_DEFAULT,	NULL,		"default",	NULL,	NULL},
 	{KW_GENERIC,	NULL,		"_Generic",	NULL,	NULL},
+	{KW_STATIC_ASSERT,	NULL,	"_Static_assert",	NULL,	NULL},
 	{0,				NULL,	NULL,	NULL,		NULL}
 	};
 

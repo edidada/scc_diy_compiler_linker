@@ -10,21 +10,28 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，M7/M8 混合指示符链与续接初始化轮后）：
+当前基线（macos 分支，M7/M8 `_Static_assert` 声明轮后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 41 | 41 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 43 | 43 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 96 | 31 | 10 | 13 | 3 |
+| `tinycc/tests/tests2` | 150 | 98 | 30 | 9 | 13 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| **合计** | **512** | **458** | **31** | **10** | **13** | **3** |
+| **合计** | **514** | **462** | **30** | **9** | **13** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
-- tinycc/tests2：输出不匹配（13，剩余为 `cleanup`/构造器/backtrace/VLA 重用/位域提升等真实差异）、缺少类型区分符（10：`inline`/`_Alignas`/`_Atomic`/`typeof`/`__thread` 等 C11/GNU 声明）、链接失败（10，其中 7 项为缺 `main` 的负向/驱动类用例）、缺少标识符或常量（4）、未声明 `'n'`（2，VLA 参数作用域/类型）、`asm`/`__asm__` 未声明（2）、其余编译/链接/类型错误若干（含 `__FUNCTION__`、computed goto/label、别名、复合字面量、静态断言等）。
+- tinycc/tests2：输出不匹配（13，剩余为 `cleanup`/构造器/backtrace/VLA 重用/位域提升等真实差异）、缺少类型区分符（8：`inline`/`_Alignas`/`_Atomic`/`typeof`/`__thread` 等 C11/GNU 声明）、链接失败（9，其中 7 项为缺 `main` 的负向/驱动类用例）、缺少标识符或常量（4）、未声明 `'n'`（2，VLA 参数作用域/类型）、`asm`/`__asm__` 未声明（2）、缺少分号（2）、其余编译/类型错误若干（含 `__FUNCTION__`、computed goto/label、别名、复合字面量、`typeof_unqual` 等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
+
+本轮修复（M7/M8 声明：C11 `_Static_assert` 静态断言声明）：
+
+- 词法/语法新增 `_Static_assert` 关键字，在文件作用域和块作用域声明位置识别 `_Static_assert(常量表达式, 字符串字面量);`，不再把它误当作普通函数调用而留下未定义 `_Static_assert` 符号。
+- 对可由现有常量求值器处理的表达式执行求值，条件为假时报编译错误（新增负向回归验证 `_Static_assert(0, ...)` 被拒绝）；对包含 `_Generic`、`__builtin_types_compatible_p`、`__typeof__` 等尚未纳入常量求值器的合法类型表达式，按括号平衡完整消费声明，不产生运行时代码或符号引用。
+- 新增回归 `tests/scc_suite/advanced/28_static_assert_decls.c`（文件/块/嵌套作用域与常量表达式）及负向用例 `tests/scc_suite/negative/03_static_assert_false.c`；PE 编译/链接冒烟通过。
+- 影响：c-testsuite 保持 220/220；`tests/scc_suite` 41→43；TinyCC tests2 96→98（`149_parameter_qualifiers.c`、`150_return_qualifiers.c` 通过）；wacc 101/101；多套件合计 458/512→462/514；PE `run_scc_suite.sh` 51/55→53/57（4 项既有 PE 限制不变）。
 
 本轮修复（M7/M8 聚合初始化：混合指示符链、续接与类型感知数组长度推断）：
 
