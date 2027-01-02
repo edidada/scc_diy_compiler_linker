@@ -14,12 +14,12 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 60 | 60 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 61 | 61 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
 | `tinycc/tests/tests2` | 150 | 102 | 18 | 14 | 16 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
 | `chibicc/test` | 41 | 25 | 4 | 3 | 9 | 0 |
-| **合计** | **572** | **508** | **22** | **17** | **25** | **3** |
+| **合计** | **573** | **509** | **22** | **17** | **25** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
@@ -27,6 +27,13 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 - tinycc/tests2：输出不匹配（15，含 `33_ternary_op.c` 运行值已一致但期望含 TinyCC 告警行，以及 `102_alignas.c` 的 `_Alignas` 实际对齐语义、`cleanup`/构造器/backtrace/VLA 重用/浮点字面量、`144_tls.c` 的线程局部存储行为差异等）、链接失败（14，含 `113_btdll.c` 缺 `tcc_backtrace`，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、无效类型标识符（6，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、未声明 `'n'`（2，VLA 参数作用域/类型）、`asm` 未声明（2）、其余编译/类型错误若干（含 computed goto/label、复合字面量、缺头文件等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
 - chibicc/test：41 项通过 25 项；编译失败 4（`asm`、`__va_area__`、typedef 名与标签同名等），链接失败 3（`alloca`、原子符号、common 重复定义），运行失败 9（`_Alignas` 对齐、属性、位域布局、局部栈布局指针差、`typeof`/类型提升差异、VLA、可变参数、TLS 行为、`line.c` 非标准 `#line` 行号期望等）。
+
+本轮修复（M6 预处理器：`#if` 有符号/无符号整数常量语义）：
+
+- 将 `#if` 表达式求值器由纯 `long long` 重写为 `intmax_t`/`uintmax_t` 类型化值，跟踪每个整数常量的符号性并按 C 常用算术转换处理二元算术、比较、相等、位运算、移位、一元负号/按位取反、逻辑与条件运算符。
+- 支持超出 `INTMAX_MAX` 的无后缀十六进制常量和 `u`/`U`/`l`/`L` 后缀、无符号回绕（`1U - 2U`、`0xFFFFFFFFFFFFFFFFULL + 1ULL`）、无符号逻辑右移与有符号算术右移、条件运算符结果类型提升、短路分支中除零错误抑制。
+- 新增回归 `tests/scc_suite/advanced/46_preprocessor_if_unsigned.c`，覆盖 64 位无符号比较、混合符号比较、回绕、移位、`~0U`、无符号/有符号除余、条件运算符与短路求值；ELF 执行与 PE compile/link-only 均通过。
+- 影响：c-testsuite 保持 `220/220`；`tests/scc_suite` `60→61`；TinyCC 保持 `102/150`、wacc 保持 `101/101`、chibicc 保持 `25/41`；多套件合计 `508/572→509/573`；PE `run_scc_suite.sh` `70/74→71/75`（4 项既有 PE 限制不变）。
 
 本轮修复（多测试集：类型化常量表达式与浮点全局初始化）：
 

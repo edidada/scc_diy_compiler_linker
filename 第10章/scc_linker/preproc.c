@@ -501,7 +501,11 @@ static int pe_match(PExpr *e,const char *op){
     if(!strncmp(e->s+e->pos,op,n)){ e->pos+=n; return 1; }
     return 0;
 }
-static long long pe_cond(PExpr *e);
+typedef struct PVal { unsigned long long v; int u; } PVal;
+static PVal pv_make(unsigned long long v,int u){ PVal r; r.v=v; r.u=u; return r; }
+static PVal pv_signed(long long v){ return pv_make((unsigned long long)v,0); }
+static int pv_true(PVal a){ return a.v!=0; }
+static PVal pe_cond(PExpr *e);
 static int pe_hexval(int c){
     if(c>='0'&&c<='9') return c-'0';
     if(c>='a'&&c<='f') return c-'a'+10;
@@ -556,17 +560,22 @@ static long long pe_char_const(PExpr *e){
     if(e->s[e->pos]=='\'') e->pos++;
     return v;
 }
-static long long pe_unary(PExpr *e){
+static PVal pe_unary(PExpr *e){
     pe_skip(e); char c=e->s[e->pos];
     if(c=='+'){e->pos++;return pe_unary(e);}
-    if(c=='-'){e->pos++;return -pe_unary(e);}
-    if(c=='!'){e->pos++;return !pe_unary(e);}
-    if(c=='~'){e->pos++;return ~pe_unary(e);}
-    if(c=='('){ e->pos++; long long v=pe_cond(e); pe_match(e,")"); return v; }
-    if(c=='\'') return pe_char_const(e);
-    if((c=='L' || c=='u' || c=='U') && e->s[e->pos+1]=='\'') return pe_char_const(e);
+    if(c=='-'){
+        e->pos++; PVal a=pe_unary(e);
+        if(a.u) a.v=0ULL-a.v;
+        else a.v=(unsigned long long)(-(long long)a.v);
+        return a;
+    }
+    if(c=='!'){e->pos++; return pv_signed(!pv_true(pe_unary(e)));}
+    if(c=='~'){ e->pos++; PVal a=pe_unary(e); a.v=~a.v; return a; }
+    if(c=='('){ e->pos++; PVal v=pe_cond(e); pe_match(e,")"); return v; }
+    if(c=='\'') return pv_signed(pe_char_const(e));
+    if((c=='L' || c=='u' || c=='U') && e->s[e->pos+1]=='\'') return pv_signed(pe_char_const(e));
     if(c>='0'&&c<='9'){
-        const char *q=e->s+e->pos; int base=10; long long v=0;
+        const char *q=e->s+e->pos; int base=10; unsigned long long v=0; int has_u=0;
         if(q[0]=='0' && (q[1]=='x'||q[1]=='X')){ base=16; q+=2; }
         else if(q[0]=='0' && (q[1]=='b'||q[1]=='B')){ base=2; q+=2; }
         else if(q[0]=='0'){ base=8; q+=1; }
@@ -577,29 +586,180 @@ static long long pe_unary(PExpr *e){
             else if(*q>='A'&&*q<='F') d=*q-'A'+10;
             else break;
             if(d>=base) break;
-            v=v*base+d; q++;
+            v=v*(unsigned long long)base+(unsigned long long)d; q++;
         }
-        while(*q=='u'||*q=='U'||*q=='l'||*q=='L') q++;
+        while(*q=='u'||*q=='U'||*q=='l'||*q=='L'){
+            if(*q=='u'||*q=='U') has_u=1;
+            q++;
+        }
         e->pos=q-e->s;
-        return v;
+        /* Preprocessor arithmetic uses intmax_t/uintmax_t; values above
+           INTMAX_MAX become unsigned even without a u/U suffix. */
+        return pv_make(v, has_u || v > 9223372036854775807ULL);
     }
     if(is_id0(c)){
         int st=e->pos; while(is_idc(e->s[e->pos])) e->pos++;
-        (void)st; return 0; /* undefined identifiers are 0 */
+        (void)st; return pv_signed(0); /* undefined identifiers are 0 */
     }
-    e->err=1; return 0;
+    e->err=1; return pv_signed(0);
 }
-static long long pe_mul(PExpr *e){ long long v=pe_unary(e); for(;;){ if(pe_match(e,"*")) v*=pe_unary(e); else if(pe_match(e,"/")){ long long r=pe_unary(e); if(r) v/=r; else {e->err=1;v=0;} } else if(pe_match(e,"%")){ long long r=pe_unary(e); if(r) v%=r; else {e->err=1;v=0;} } else break; } return v; }
-static long long pe_add(PExpr *e){ long long v=pe_mul(e); for(;;){ if(pe_match(e,"+")) v+=pe_mul(e); else if(pe_match(e,"-")) v-=pe_mul(e); else break; } return v; }
-static long long pe_shift(PExpr *e){ long long v=pe_add(e); for(;;){ if(pe_match(e,"<<")) v<<=pe_add(e); else if(pe_match(e,">>")) v>>=pe_add(e); else break; } return v; }
-static long long pe_rel(PExpr *e){ long long v=pe_shift(e); for(;;){ if(pe_match(e,"<=")) v=v<=pe_shift(e); else if(pe_match(e,">=")) v=v>=pe_shift(e); else if(pe_match(e,"<")) v=v<pe_shift(e); else if(pe_match(e,">")) v=v>pe_shift(e); else break; } return v; }
-static long long pe_eq(PExpr *e){ long long v=pe_rel(e); for(;;){ if(pe_match(e,"==")) v=v==pe_rel(e); else if(pe_match(e,"!=")) v=v!=pe_rel(e); else break; } return v; }
-static long long pe_band(PExpr *e){ long long v=pe_eq(e); for(;;){ pe_skip(e); if(e->s[e->pos]=='&' && e->s[e->pos+1]!='&'){ e->pos++; v&=pe_eq(e); } else break; } return v; }
-static long long pe_bxor(PExpr *e){ long long v=pe_band(e); while(pe_match(e,"^")) v^=pe_band(e); return v; }
-static long long pe_bor(PExpr *e){ long long v=pe_bxor(e); for(;;){ pe_skip(e); if(e->s[e->pos]=='|' && e->s[e->pos+1]!='|'){ e->pos++; v|=pe_bxor(e); } else break; } return v; }
-static long long pe_land(PExpr *e){ long long v=pe_bor(e); for(;;){ pe_skip(e); if(e->s[e->pos]=='&'&&e->s[e->pos+1]=='&'){ e->pos+=2; pe_skip(e); int save=e->pos; if(!v){ /* parse skipping without eval: still evaluate to locate, but avoid error via special? simple recursive eval with err suppressed */ int old=e->err; long long x=pe_bor(e); (void)x; e->err=old; v=0; } else { long long r=pe_bor(e); v=(v&&r); } } else break; } return v; }
-static long long pe_lor(PExpr *e){ long long v=pe_land(e); for(;;){ pe_skip(e); if(e->s[e->pos]=='|'&&e->s[e->pos+1]=='|'){ e->pos+=2; if(v){ int old=e->err; long long x=pe_land(e); (void)x; e->err=old; v=1; } else { long long r=pe_land(e); v=(v||r); } } else break; } return v; }
-static long long pe_cond(PExpr *e){ long long c=pe_lor(e); pe_skip(e); if(e->s[e->pos]=='?'){ e->pos++; if(c){ long long a=pe_cond(e); pe_match(e,":"); int old=e->err; long long b=pe_cond(e); (void)b; e->err=old; return a; } else { int old=e->err; long long a=pe_cond(e); (void)a; e->err=old; pe_match(e,":"); return pe_cond(e); } } return c; }
+static PVal pe_mul(PExpr *e){
+    PVal v=pe_unary(e);
+    for(;;){
+        if(pe_match(e,"*")){
+            PVal r=pe_unary(e); int u=v.u||r.u; v=pv_make(v.v*r.v,u);
+        } else if(pe_match(e,"/")){
+            PVal r=pe_unary(e); int u=v.u||r.u;
+            if(r.v==0){ e->err=1; v=pv_make(0,u); }
+            else if(u){ v=pv_make(v.v/r.v,1); }
+            else {
+                long long a=(long long)v.v, b=(long long)r.v;
+                if(a==(-9223372036854775807LL-1) && b==-1) v=pv_make((unsigned long long)a,0);
+                else v=pv_signed(a/b);
+            }
+        } else if(pe_match(e,"%")){
+            PVal r=pe_unary(e); int u=v.u||r.u;
+            if(r.v==0){ e->err=1; v=pv_make(0,u); }
+            else if(u){ v=pv_make(v.v%r.v,1); }
+            else {
+                long long a=(long long)v.v, b=(long long)r.v;
+                if(a==(-9223372036854775807LL-1) && b==-1) v=pv_signed(0);
+                else v=pv_signed(a%b);
+            }
+        } else break;
+    }
+    return v;
+}
+static PVal pe_add(PExpr *e){
+    PVal v=pe_mul(e);
+    for(;;){
+        if(pe_match(e,"+")){ PVal r=pe_mul(e); v=pv_make(v.v+r.v,v.u||r.u); }
+        else if(pe_match(e,"-")){ PVal r=pe_mul(e); v=pv_make(v.v-r.v,v.u||r.u); }
+        else break;
+    }
+    return v;
+}
+static PVal pe_shift(PExpr *e){
+    PVal v=pe_add(e);
+    for(;;){
+        if(pe_match(e,"<<")){
+            PVal r=pe_add(e); int cnt=(int)r.v;
+            if(r.v>=64){ e->err=1; v.v=0; }
+            else v.v = v.v << cnt;
+        } else if(pe_match(e,">>")){
+            PVal r=pe_add(e); int cnt=(int)r.v;
+            if(r.v>=64){ e->err=1; v.v=0; }
+            else if(v.u) v.v = v.v >> cnt;
+            else v.v=(unsigned long long)((long long)v.v >> cnt);
+        } else break;
+    }
+    return v;
+}
+static PVal pe_rel(PExpr *e){
+    PVal v=pe_shift(e);
+    for(;;){
+        int op=0;
+        if(pe_match(e,"<=")) op=1;
+        else if(pe_match(e,">=")) op=2;
+        else if(pe_match(e,"<")) op=3;
+        else if(pe_match(e,">")) op=4;
+        else break;
+        PVal r=pe_shift(e); int u=v.u||r.u, res;
+        if(u){
+            unsigned long long a=v.v,b=r.v;
+            res = op==1 ? a<=b : op==2 ? a>=b : op==3 ? a<b : a>b;
+        } else {
+            long long a=(long long)v.v,b=(long long)r.v;
+            res = op==1 ? a<=b : op==2 ? a>=b : op==3 ? a<b : a>b;
+        }
+        v=pv_signed(res);
+    }
+    return v;
+}
+static PVal pe_eq(PExpr *e){
+    PVal v=pe_rel(e);
+    for(;;){
+        int op=0;
+        if(pe_match(e,"==")) op=1;
+        else if(pe_match(e,"!=")) op=2;
+        else break;
+        PVal r=pe_rel(e); int res=(v.v==r.v);
+        v=pv_signed(op==1?res:!res);
+    }
+    return v;
+}
+static PVal pe_band(PExpr *e){
+    PVal v=pe_eq(e);
+    for(;;){
+        pe_skip(e);
+        if(e->s[e->pos]=='&' && e->s[e->pos+1]!='&'){
+            e->pos++; PVal r=pe_eq(e); v=pv_make(v.v&r.v,v.u||r.u);
+        } else break;
+    }
+    return v;
+}
+static PVal pe_bxor(PExpr *e){
+    PVal v=pe_band(e);
+    while(pe_match(e,"^")){ PVal r=pe_band(e); v=pv_make(v.v^r.v,v.u||r.u); }
+    return v;
+}
+static PVal pe_bor(PExpr *e){
+    PVal v=pe_bxor(e);
+    for(;;){
+        pe_skip(e);
+        if(e->s[e->pos]=='|' && e->s[e->pos+1]!='|'){
+            e->pos++; PVal r=pe_bxor(e); v=pv_make(v.v|r.v,v.u||r.u);
+        } else break;
+    }
+    return v;
+}
+static PVal pe_land(PExpr *e){
+    PVal v=pe_bor(e);
+    for(;;){
+        pe_skip(e);
+        if(e->s[e->pos]=='&'&&e->s[e->pos+1]=='&'){
+            e->pos+=2; pe_skip(e);
+            if(!pv_true(v)){
+                int old=e->err; PVal x=pe_bor(e); (void)x; e->err=old; v=pv_signed(0);
+            } else {
+                PVal r=pe_bor(e); v=pv_signed(pv_true(r));
+            }
+        } else break;
+    }
+    return v;
+}
+static PVal pe_lor(PExpr *e){
+    PVal v=pe_land(e);
+    for(;;){
+        pe_skip(e);
+        if(e->s[e->pos]=='|'&&e->s[e->pos+1]=='|'){
+            e->pos+=2;
+            if(pv_true(v)){
+                int old=e->err; PVal x=pe_land(e); (void)x; e->err=old; v=pv_signed(1);
+            } else {
+                PVal r=pe_land(e); v=pv_signed(pv_true(r));
+            }
+        } else break;
+    }
+    return v;
+}
+static PVal pe_cond(PExpr *e){
+    PVal c=pe_lor(e); pe_skip(e);
+    if(e->s[e->pos]=='?'){
+        e->pos++;
+        if(pv_true(c)){
+            PVal a=pe_cond(e); pe_match(e,":");
+            int old=e->err; PVal b=pe_cond(e); e->err=old;
+            return pv_make(a.v,a.u||b.u);
+        } else {
+            int old=e->err; PVal a=pe_cond(e); (void)a; e->err=old;
+            pe_match(e,":");
+            PVal b=pe_cond(e);
+            return pv_make(b.v,a.u||b.u);
+        }
+    }
+    return c;
+}
 
 /* Replace defined X / defined(X), then expand macros, then evaluate. */
 static char *prepare_if_expr(const char *expr,int line,const char *file,const char *curfile){
@@ -658,8 +818,8 @@ static char *prepare_if_expr(const char *expr,int line,const char *file,const ch
 }
 static long long eval_if(const char *expr,int line,const char *file,const char *curfile){
     char *e=prepare_if_expr(expr,line,file,curfile);
-    PExpr pe={e,0,0}; long long v=pe_cond(&pe);
-    free(e); return v;
+    PExpr pe={e,0,0}; PVal v=pe_cond(&pe);
+    free(e); return pv_true(v) ? 1 : 0;
 }
 
 /* ---------------- input and directives ---------------- */

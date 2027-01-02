@@ -61,6 +61,7 @@
 - [x] 对象宏、函数宏、可变参数宏、`#`/`##`、递归抑制与 `#undef`。
 - [x] `#if/#ifdef/#ifndef/#elif/#else/#endif`、`defined`、常量表达式与 `#error/#line/#pragma`；`#if` 支持完整字符转义（`\0`/八进制/十六进制/常见转义/宽字符前缀）、二进制整数字面量、短路逻辑与条件运算，并接受 ISO C 空指令 `#`。
 - [x] 预定义宏 `__LINE__`/`__FILE__` 等。
+- [x] `#if` 整数常量表达式按 `intmax_t`/`uintmax_t` 语义求值：跟踪符号性并执行常用算术转换，覆盖无后缀/`U`/`ULL` 后缀字面量、十进制/八进制/十六进制/二进制、无符号回绕、逻辑/算术右移、比较与条件运算符结果类型、短路求值及除零保护（新增回归 `46_preprocessor_if_unsigned.c`）。
 - [x] 扩展标识符词法/预处理：预处理 token 化与词法分析支持 UTF-8 标识符（Cyrillic、带重音拉丁、CJK 等）并保持与宏展开的连续性，修复 TinyCC `83_utf8_in_identifiers.c`。
 - [x] 最小标准头补齐固定宽度整数类型、`setjmp`/`pthread`/`semaphore` ABI 尺寸、`float.h`/`limits.h`/`errno.h`/`signal.h` 与 `sys/mman.h` 等声明（Linux ELF/TinyCC 头文件用例）。
 - [x] `math.h` 补齐 C99 双精度/单精度数学函数与 `lround`/`llround`、`M_PI`/`M_E`/`HUGE_VAL` 声明，修复隐式 `int` 返回导致的 `sinh`/`cosh`/`tanh`/`round` 结果错误。
@@ -115,3 +116,4 @@
 220/220 不是单点修复，需要先补 M6/M7 的基础设施（预处理、声明符与初始化器），再补 M8/M9/M10。每个里程碑完成后提交一次并更新上方通过数；在该里程碑未完成前，不把 `--strict` 接入阻塞式 CI。
 
 - M7/M8 补充基线（多套件常量表达式轮）：类型化整数常量表达式、枚举常量表达式、括号内逗号及浮点常量全局初始化已补齐；c-testsuite `220/220`，`tests/scc_suite` `59→60`，chibicc `24→25/41`，TinyCC 保持 `102/150`（`22_floating_point.c` 编译失败转为运行输出差异），多套件合计 `506/571→508/572`。
+- M6 预处理补充（`#if` 有符号/无符号整数常量语义）：求值器改为 `intmax_t`/`uintmax_t` 类型化实现，修复大无符号字面量比较、有符号与无符号混合比较、无符号回绕、条件运算符结果类型与逻辑/算术右移；c-testsuite 保持 `220/220`；`tests/scc_suite` `60→61`；TinyCC 保持 `102/150`、wacc `101/101`、chibicc 保持 `25/41`，多套件合计 `508/572→509/573`；PE `run_scc_suite.sh` `70/74→71/75`（4 项既有 PE 限制不变）。
