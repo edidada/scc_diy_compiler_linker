@@ -202,6 +202,8 @@ int tok_capture_wide(int i);
 void *tok_capture_save(int keep);
 int tok_snap_count(void *snap);
 void tok_snap_replay_tail(void *snap);
+void tok_snap_replay_delimited(void *snap, int term);
+void tok_snap_finish_delimited(void);
 void tok_snap_free(void *snap);
 void init_lex();
 FILE *preprocess_open(const char *fname);
@@ -276,6 +278,7 @@ typedef struct Symbol
     int old_style;              // K&R 旧式函数定义中尚未给出类型声明的形参
     int flex_extra;             // 结构体灵活数组成员初始化时额外分配的对象存储字节数
     int packed;                 // 结构体/联合体带 __attribute__((packed))
+    void *vla_dim;              // 数组维度为运行时表达式时的词法快照
 } Symbol;
 
 extern Type char_pointer_type, int_type,default_func_type;
@@ -293,6 +296,8 @@ Symbol *sec_sym_put(char *sec,int c);
 Symbol *var_sym_put(Type *type, int r, int v, int addr);
 void check_lvalue();
 int type_size(Type *type, int *a);
+int scc_type_has_vla(Type *t);
+void scc_push_type_size_operand(Type *t);
 /*******************************symbol.h end****************************/
 
 

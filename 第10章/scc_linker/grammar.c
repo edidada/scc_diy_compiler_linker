@@ -273,6 +273,7 @@ static void make_unique_array_ref(Type *type)
 	r = type->ref->r;
 	c = type->ref->c;
 	an = sym_push(SC_ANOM, &elem, r, c);
+	an->vla_dim = type->ref->vla_dim;
 	type->ref = an;
 }
 
@@ -3235,6 +3236,7 @@ typedef struct DeclNode
 	int variadic;
 	int attr_align;
 	int attr_packed;
+	void *vla_dim;
 	Symbol *params;
 	struct DeclNode *child;
 } DeclNode;
@@ -4283,6 +4285,7 @@ static void apply_decl_node(DeclNode *node, Type *base, Type *out)
 	case 2:
 		b = *base;
 		an = sym_push(SC_ANOM, &b, 0, node->n);
+		an->vla_dim = node->vla_dim;
 		b.t = T_ARRAY | T_PTR;
 		b.ref = an;
 		apply_decl_node(node->child, &b, out);
@@ -4545,32 +4548,38 @@ static DeclNode *parse_decl_node(int allow_abstract, int *force_align)
 				get_token();
 			}
 			n = -1;
-			if (token == TK_STAR)
 			{
-				get_token();
-			}
-			else if (token != TK_CLOSEBR)
-			{
-				long long cv;
-				if (try_const_expr(&cv))
+				void *vla_snap = NULL;
+				if (token == TK_STAR)
 				{
-					n = (int)cv;
+					get_token();
 				}
-				else
+				else if (token != TK_CLOSEBR)
 				{
-					/* Variable-length array: parse and consume the runtime
-					   length expression. Storage is currently reserved for one
-					   element; this keeps declarations usable until full VLA
-					   lowering is implemented. */
-					expression();
-					operand_pop();
-					n = 1;
+					long long cv;
+					if (try_const_expr(&cv))
+					{
+						n = (int)cv;
+					}
+					else
+					{
+						/* VLA 维度：保留运行时长度表达式的词法快照，供 sizeof
+						   和数组步长在运行时重新求值；同时执行一次原声明处的
+						   维度表达式以保留其副作用。 */
+						tok_capture_begin();
+						expression();
+						tok_capture_stop();
+						vla_snap = tok_capture_save(tok_capture_count() - 1);
+						operand_pop();
+						n = 1;
+					}
 				}
+				skip(TK_CLOSEBR);
+				an = decl_node_new(2, node);
+				an->n = n;
+				an->vla_dim = vla_snap;
+				node = an;
 			}
-			skip(TK_CLOSEBR);
-			an = decl_node_new(2, node);
-			an->n = n;
-			node = an;
 		}
 		else
 		{
@@ -6115,6 +6124,51 @@ void unary_expression()
 
 }
 
+/* 将类型尺寸作为操作数压栈；若数组链包含 VLA 维度，则按快照
+ * 重新解析维度表达式并在运行时计算乘积（结果类型为 size_t）。 */
+static void push_type_size_value(Type *t)
+{
+	int align, size;
+	Type size_type = int_type;
+	if (!scc_type_has_vla(t))
+	{
+		size = type_size(t, &align);
+		size_type.t = T_LONG | T_QUNSIGNED;
+		operand_push(&size_type, SC_GLOBAL, size);
+		return;
+	}
+	if (t->t & T_ARRAY)
+	{
+		push_type_size_value(&t->ref->type);
+		if (t->ref->vla_dim)
+		{
+			tok_snap_replay_delimited(t->ref->vla_dim, TK_SEMICOLON);
+			expression();
+			tok_snap_finish_delimited();
+			gen_op(TK_STAR);
+		}
+		else
+		{
+			int cnt = t->ref->c;
+			if (cnt < 0)
+				cnt = 1;
+			operand_push(&int_type, SC_GLOBAL, cnt);
+			gen_op(TK_STAR);
+		}
+		size_type.t = T_LONG | T_QUNSIGNED;
+		gen_cast(&size_type);
+		return;
+	}
+	size = type_size(t, &align);
+	size_type.t = T_LONG | T_QUNSIGNED;
+	operand_push(&size_type, SC_GLOBAL, size);
+}
+
+void scc_push_type_size_operand(Type *t)
+{
+	push_type_size_value(t);
+}
+
 /***********************************************************
  * 功能:	解析sizeof表达式
  *
@@ -6162,10 +6216,15 @@ void sizeof_expression()
 		uneval_expr_end(&mark);
 	}
 
+	(void)is_type;
+	if (scc_type_has_vla(&type))
+	{
+		scc_push_type_size_operand(&type);
+		return;
+	}
 	size = type_size(&type, &align);
 	if (size < 0)
 		error("sizeof计算类型尺寸失败");
-	(void)is_type;
 	{
 		Type size_type = int_type;
 		size_type.t = T_LONG | T_QUNSIGNED;

@@ -1685,7 +1685,13 @@ void gen_op(int op)
             if (bt2 == T_PTR)
                 operand_swap();
             type1 = optop[-1].type;
-            operand_push(&int_type, SC_GLOBAL, pointed_size(&optop[-1].type));
+            {
+                Type *pt = pointed_type(&optop[-1].type);
+                if (scc_type_has_vla(pt))
+                    scc_push_type_size_operand(pt);
+                else
+                    operand_push(&int_type, SC_GLOBAL, pointed_size(&optop[-1].type));
+            }
             gen_op(TK_STAR);
             gen_opi(op, 0, 8);
             optop->type = type1;
@@ -2595,6 +2601,12 @@ Section *allocate_storage(Type *type, int r, int has_init, int v, int *addr)
         }
     }
 
+    if ((r & SC_VALMASK) == SC_LOCAL && scc_type_has_vla(type)) {
+        /* VLA 对象：帧中保留固定可用区（运行时维度用于 sizeof/步长），
+           同一函数内声明的 VLA 同时存在时各自拥有独立地址。 */
+        size = 8192;
+        align = 16;
+    }
     if ((type->t & T_ARRAY) && size >= 16 && align < 16)
         align = 16;
     if ((r & SC_VALMASK) == SC_LOCAL) {

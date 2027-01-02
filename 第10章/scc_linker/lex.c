@@ -1209,6 +1209,52 @@ void tok_snap_replay_tail(void *p)
 	cap_restore_token(&copy[0]);
 }
 
+void tok_snap_replay_delimited(void *p, int term)
+{
+	TokSnap *snap = (TokSnap *)p;
+	SavedToken *copy;
+	int i, n;
+	if (!snap || snap->n <= 0)
+		return;
+	if (play_sp >= 16)
+	{
+		for (i = 0; i < play_frames[0].n; i++)
+			free(play_frames[0].tokens[i].data);
+		free(play_frames[0].tokens);
+		memmove(&play_frames[0], &play_frames[1], sizeof(PlayFrame) * (play_sp - 1));
+		play_sp--;
+	}
+	n = snap->n + 2;
+	copy = (SavedToken *)malloc(sizeof(SavedToken) * n);
+	if (!copy)
+		error("内存分配失败");
+	for (i = 0; i < snap->n; i++)
+		copy[i] = cap_clone_token(&snap->tokens[i]);
+	memset(&copy[snap->n], 0, sizeof(SavedToken));
+	copy[snap->n].code = term;
+	copy[snap->n + 1] = snap_make_current();
+	play_frames[play_sp].tokens = copy;
+	play_frames[play_sp].n = n;
+	play_frames[play_sp].pos = 1;
+	play_sp++;
+	cap_restore_token(&copy[0]);
+}
+
+/* 结束 tok_snap_replay_delimited：当前 token 是合成终止符，
+ * 恢复调用前的真实 token，下次 get_token 继续原词法流。 */
+void tok_snap_finish_delimited(void)
+{
+	PlayFrame *fr;
+	if (play_sp <= 0)
+		return;
+	fr = &play_frames[play_sp - 1];
+	if (fr->pos < fr->n)
+	{
+		cap_restore_token(&fr->tokens[fr->pos]);
+		fr->pos++;
+	}
+}
+
 void tok_snap_free(void *p)
 {
 	TokSnap *snap = (TokSnap *)p;

@@ -1068,6 +1068,11 @@ Section *allocate_storage(Type *type, int r, int has_init, int v, int *addr)
     }
 	
 	// 局部变量在栈中分配存储空间
+	if ((r & SC_VALMASK) == SC_LOCAL && scc_type_has_vla(type))
+	{
+		size = 8192;
+		align = 16;
+	}
 	if ((type->t & T_ARRAY) && size >= 16 && align < 16)
 		align = 16;
 	if ((r & SC_VALMASK) == SC_LOCAL) 

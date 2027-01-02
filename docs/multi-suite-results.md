@@ -410,3 +410,12 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 - 枚举类型记录是否含负枚举值：非负枚举按无符号枚举类型处理，并支持按枚举标签跨声明复用该属性，修复 `enum tree_code code:8`（00218）和 TinyCC `92_enum_bitfield.c` 的 8 位符号扩展问题。
 - 新增回归 `tests/scc_suite/advanced/60_bitfields_layout.c`，覆盖普通/宽位域布局、packed 与 `#pragma pack` 位域、pop 后恢复自然对齐、枚举位域零扩展、零宽位域、位域初值/读写/自增。
 - 影响：c-testsuite 保持 `220/220`（修复位域实现过程中的 00218 回归）；`tests/scc_suite` `74→75/75`；TinyCC `95_bitfields.c` 通过（`108→109/150`，output_fail `15→14`）；chibicc `bitfield.c` 通过（`29→30/41`，runtime_fail `8→7`）；wacc `101/101`；多套件合计 `532/586→535/587`（91.1%）；PE `run_scc_suite.sh` `84/88→85/89`（4 项既有 PE 限制不变）。
+
+本轮修复（多测试集覆盖：运行时 VLA `sizeof` 与动态数组步长）：
+
+- 数组声明符在维度不是常量表达式时不再丢弃维度表达式，而是把维度 token 快照保存在数组描述符 `Symbol.vla_dim`，并沿声明节点、`make_unique_array_ref` 等克隆路径传播；声明处仍执行一次维度表达式以保留副作用。
+- 新增运行时类型尺寸计算 `scc_push_type_size_operand`：`sizeof` 与指针算术遇到 VLA 数组链时递归计算元素大小、重放各维表达式并相乘，结果转换为 `size_t`；多字节步长在 ELF/Mach-O 共用后端按运行时元素尺寸缩放，支持 `int (*p)[n][m]`、`int x[n+1][n+2]` 等声明、下标与 `sizeof(*p)`。
+- 新增 `tok_snap_replay_delimited` / `tok_snap_finish_delimited`：重放维度表达式时使用合成 `;` 终止符，结束后恢复原 token，避免 `sizeof(vla) != 16`、`<` 等场景把后续运算符误并入维度表达式；同时保留原词法流位置。
+- VLA 局部对象在 ELF/Mach-O 与 PE 局部帧中按 16 字节对齐保留 8192 字节可用区：同一 VLA 声明在循环/goto 迭代间复用帧槽地址，不同声明拥有独立地址；该容量上限属于当前最小实现约束，覆盖现有公开用例的运行时数组访问。
+- 新增回归 `tests/scc_suite/advanced/61_vla_runtime_size.c`，覆盖类型名/局部/多维 VLA `sizeof`、运行时数组下标、指针参数 VLA `sizeof`、维度表达式副作用次数及循环内 VLA 地址生命周期；PE 下通过 compile/link-only 验证。
+- 影响：TinyCC `79_vla_continue.c`、`161_vla.c` 通过（`109→111/150`，`runtime_fail` `1→0`，`output_fail` `14→13`）；chibicc `vla.c` 通过（`30→31/41`，`runtime_fail` `7→6`）；`tests/scc_suite` `75→76/76`；c-testsuite 保持 `220/220`；wacc `101/101`；多套件合计 `535/587→539/588`（91.7%）；PE `run_scc_suite.sh` `85/89→86/90`（4 项既有 PE 限制不变）。

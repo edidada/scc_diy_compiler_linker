@@ -54,6 +54,7 @@ Symbol *sym_direct_push(Stack *ss, int v, Type *type, int c)
     s.old_style = 0;
     s.flex_extra = 0;
     s.packed = 0;
+    s.vla_dim = NULL;
     s.prev_tok = NULL;
     s.next = NULL;
 	p = (Symbol*)stack_push(ss,&s,sizeof(Symbol));
@@ -220,6 +221,16 @@ int type_size(Type *t, int *a)
         *a = t->align;
     return size;
 }
+/* 判断数组类型链中是否存在运行时维度（VLA）。 */
+int scc_type_has_vla(Type *t)
+{
+    if (!t || !(t->t & T_ARRAY) || !t->ref)
+        return 0;
+    if (t->ref->vla_dim)
+        return 1;
+    return scc_type_has_vla(&t->ref->type);
+}
+
 /*********************************************************** 
  * 功能:	将函数符号放入全局符号表中
  * v:		符号编号
