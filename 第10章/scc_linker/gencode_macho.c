@@ -1173,6 +1173,60 @@ static void gen_opi(int op, int is_unsigned, int width)
     operand_pop();
 }
 
+/* Fold symbolic address constants (global/static object address + integer
+ * offset) during pointer arithmetic, member selection and subscripting.
+ * Keeping the result as SC_GLOBAL|SC_SYM preserves a data relocation with
+ * addend instead of materializing a runtime temporary value. */
+static int op_is_addr_symbol(const Operand *opd)
+{
+    return (opd->r & (SC_VALMASK | SC_LVAL)) == SC_GLOBAL &&
+           (opd->r & SC_SYM);
+}
+
+static int op_is_integer_constant(const Operand *opd)
+{
+    int bt = opd->type.t & T_BTYPE;
+    if ((opd->r & (SC_VALMASK | SC_LVAL | SC_SYM)) != SC_GLOBAL)
+        return 0;
+    return bt == T_INT || bt == T_CHAR || bt == T_SHORT || bt == T_LONG;
+}
+
+static long long symbolic_addr_scale(const Type *type, long long value)
+{
+    if ((type->t & T_BTYPE) == T_PTR)
+        return value * pointed_size((Type *)type);
+    return value;
+}
+
+static int fold_symbolic_addr_binary(int op)
+{
+    Operand *lhs = optop - 1;
+    Operand *rhs = optop;
+
+    if (op == TK_PLUS && op_is_addr_symbol(lhs) &&
+        op_is_integer_constant(rhs)) {
+        lhs->value += symbolic_addr_scale(&lhs->type, rhs->value);
+        operand_pop();
+        return 1;
+    }
+    if (op == TK_PLUS && op_is_integer_constant(lhs) &&
+        op_is_addr_symbol(rhs)) {
+        long long off = symbolic_addr_scale(&rhs->type, lhs->value);
+        Operand folded = *rhs;
+        folded.value += off;
+        operand_pop();
+        *optop = folded;
+        return 1;
+    }
+    if (op == TK_MINUS && op_is_addr_symbol(lhs) &&
+        op_is_integer_constant(rhs)) {
+        lhs->value -= symbolic_addr_scale(&lhs->type, rhs->value);
+        operand_pop();
+        return 1;
+    }
+    return 0;
+}
+
 void gen_op(int op)
 {
     int u, bt1, bt2, width, is_unsigned;
@@ -1181,6 +1235,9 @@ void gen_op(int op)
 
     bt1 = optop[-1].type.t & T_BTYPE;
     bt2 = optop[0].type.t & T_BTYPE;
+
+    if (fold_symbolic_addr_binary(op))
+        return;
 
     if (is_float_bt(bt1) || is_float_bt(bt2)) {
         int rb = (bt1 == T_DOUBLE || bt2 == T_DOUBLE) ? T_DOUBLE : T_FLOAT;
@@ -1239,6 +1296,15 @@ void gen_cast(Type *ct)
         return;
     }
     old_type = optop->type;
+    if ((optop->r & (SC_VALMASK | SC_LVAL)) == SC_GLOBAL &&
+        (optop->r & SC_SYM) &&
+        (bt == T_PTR || bt == T_LONG) &&
+        ((old_type.t & T_BTYPE) == T_PTR ||
+         (old_type.t & T_BTYPE) == T_LONG)) {
+        optop->type = *ct;
+        optop->bit_width = 0;
+        return;
+    }
     ensure_value_slot(optop);
     emit_load_slot(optop->slot, R_AX);
     emit_convert_rax_bits(&old_type, ct);
@@ -1861,7 +1927,12 @@ void init_variable(Type *type, Section *sec, int c, int v)
             double_bits_to_x87(dbits, x87);
             memcpy(ptr, x87, 16);
         } else if (bt == T_LONG) {
-            *(long long *)ptr = (long long)optop->value;
+            if (optop->r & SC_SYM) {
+                memset(ptr, 0, 8);
+                coffreloc_add_addend(sec, optop->sym, c, SCC_RELOC_ABS64, optop->value);
+            } else {
+                *(long long *)ptr = (long long)optop->value;
+            }
         } else {
             if (optop->r & SC_SYM) {
                 memset(ptr, 0, 8);
@@ -1927,6 +1998,8 @@ Section *allocate_storage(Type *type, int r, int has_init, int v, int *addr)
     int size, align;
     Section *sec = NULL;
     size = type_size(type, &align);
+    if ((type->t & T_BTYPE) == T_STRUCT && type->ref && type->ref->flex_extra > 0)
+        size += type->ref->flex_extra;
 
     if (size < 0) {
         if ((type->t & T_ARRAY) && type->ref &&

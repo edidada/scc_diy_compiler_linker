@@ -279,6 +279,137 @@ static int str_total_units(void)
 	return tkstr.count / es;
 }
 
+/* Evaluate simple integer constant expressions from captured tokens during
+ * array-length inference (e.g. designator [10-3]). */
+static int cap_binary_prec(int c)
+{
+	switch (c)
+	{
+	case TK_OR_OR: return 1;
+	case TK_AND_AND: return 2;
+	case TK_OR: return 3;
+	case TK_XOR: return 4;
+	case TK_AND: return 5;
+	case TK_EQ: case TK_NEQ: return 6;
+	case TK_LT: case TK_LEQ: case TK_GT: case TK_GEQ: return 7;
+	case TK_SHL: case TK_SHR: return 8;
+	case TK_PLUS: case TK_MINUS: return 9;
+	case TK_STAR: case TK_DIVIDE: case TK_MOD: return 10;
+	default: return 0;
+	}
+}
+
+static long long cap_parse_expr(int *pos, int n, int min_prec, int *ok);
+
+static long long cap_parse_primary(int *pos, int n, int *ok)
+{
+	int c, depth;
+	long long v = 0;
+	if (*pos >= n)
+	{
+		*ok = 0;
+		return 0;
+	}
+	c = tok_capture_code(*pos);
+	if (c == TK_OPENPA)
+	{
+		(*pos)++;
+		v = cap_parse_expr(pos, n, 0, ok);
+		depth = 0;
+		while (*pos < n)
+		{
+			c = tok_capture_code(*pos);
+			if (c == TK_OPENPA)
+				depth++;
+			else if (c == TK_CLOSEPA)
+			{
+				if (depth == 0)
+				{
+					(*pos)++;
+					return v;
+				}
+				depth--;
+			}
+			(*pos)++;
+		}
+		*ok = 0;
+		return 0;
+	}
+	if (c == TK_PLUS || c == TK_MINUS || c == TK_TILDE || c == TK_NOT)
+	{
+		(*pos)++;
+		v = cap_parse_primary(pos, n, ok);
+		if (c == TK_MINUS) return -v;
+		if (c == TK_TILDE) return ~v;
+		if (c == TK_NOT) return !v;
+		return v;
+	}
+	if (c == TK_CINT || c == TK_CCHAR)
+	{
+		v = tok_capture_value(*pos);
+		(*pos)++;
+		return v;
+	}
+	if (c >= TK_IDENT)
+	{
+		Symbol *s = sym_search(c);
+		(*pos)++;
+		if (s && !(s->type.t & T_ARRAY) &&
+		    (s->type.t & T_BTYPE) != T_FUNC)
+			return s->c;
+		*ok = 0;
+		return 0;
+	}
+	*ok = 0;
+	return 0;
+}
+
+static long long cap_parse_expr(int *pos, int n, int min_prec, int *ok)
+{
+	long long lhs = cap_parse_primary(pos, n, ok);
+	while (*ok && *pos < n)
+	{
+		int c = tok_capture_code(*pos);
+		int prec = cap_binary_prec(c);
+		long long rhs;
+		if (!prec || prec < min_prec)
+			break;
+		(*pos)++;
+		rhs = cap_parse_expr(pos, n, prec + 1, ok);
+		if (!*ok)
+			break;
+		switch (c)
+		{
+		case TK_PLUS: lhs += rhs; break;
+		case TK_MINUS: lhs -= rhs; break;
+		case TK_STAR: lhs *= rhs; break;
+		case TK_DIVIDE:
+			if (!rhs) { *ok = 0; return 0; }
+			lhs /= rhs;
+			break;
+		case TK_MOD:
+			if (!rhs) { *ok = 0; return 0; }
+			lhs %= rhs;
+			break;
+		case TK_SHL: lhs <<= rhs; break;
+		case TK_SHR: lhs >>= rhs; break;
+		case TK_AND: lhs &= rhs; break;
+		case TK_OR: lhs |= rhs; break;
+		case TK_XOR: lhs ^= rhs; break;
+		case TK_EQ: lhs = lhs == rhs; break;
+		case TK_NEQ: lhs = lhs != rhs; break;
+		case TK_LT: lhs = lhs < rhs; break;
+		case TK_LEQ: lhs = lhs <= rhs; break;
+		case TK_GT: lhs = lhs > rhs; break;
+		case TK_GEQ: lhs = lhs >= rhs; break;
+		case TK_AND_AND: lhs = lhs && rhs; break;
+		case TK_OR_OR: lhs = lhs || rhs; break;
+		default: break;
+		}
+	}
+	return lhs;
+}
+
 static int infer_array_len(Type *type)
 {
 	int n, i, t;
@@ -346,33 +477,24 @@ static int infer_array_len(Type *type)
 						if (c == TK_OPENBR)
 						{
 							long long ix = 0;
+							int cok = 1;
 							j++;
-							if (j < n && tok_capture_code(j) == TK_CINT)
+							ix = cap_parse_expr(&j, n, 0, &cok);
+							if (!cok)
 							{
-								ix = tok_capture_value(j);
-								j++;
-							}
-							else if (j < n && tok_capture_code(j) >= TK_IDENT)
-							{
-								Symbol *s = sym_search(tok_capture_code(j));
-								ix = s ? s->c : 0;
-								j++;
+								ix = 0;
+								while (j < n && tok_capture_code(j) != TK_CLOSEBR &&
+								       tok_capture_code(j) != TK_ELLIPSIS)
+									j++;
 							}
 							if (j < n && tok_capture_code(j) == TK_ELLIPSIS)
 							{
 								long long ex = ix;
 								j++;
-								if (j < n && tok_capture_code(j) == TK_CINT)
-								{
-									ex = tok_capture_value(j);
-									j++;
-								}
-								else if (j < n && tok_capture_code(j) >= TK_IDENT)
-								{
-									Symbol *s = sym_search(tok_capture_code(j));
-									ex = s ? s->c : ix;
-									j++;
-								}
+								cok = 1;
+								ex = cap_parse_expr(&j, n, 0, &cok);
+								if (!cok)
+									ex = ix;
 								if (j < n && tok_capture_code(j) == TK_CLOSEBR)
 									j++;
 								if (j < n && tok_capture_code(j) == TK_ASSIGN)
@@ -505,6 +627,269 @@ static int infer_array_len(Type *type)
 		}
 		return (int)((max_end + S - 1) / S);
 	}
+}
+
+/* Return the trailing flexible array member of a struct type, if any. */
+static Symbol *struct_flex_last_member(Type *type)
+{
+	Symbol *m, *last = NULL;
+	if (!type || (type->t & T_BTYPE) != T_STRUCT || !type->ref)
+		return NULL;
+	for (m = type->ref->next; m; m = m->next)
+		if (!m->init_skip)
+			last = m;
+	if (last && (last->type.t & T_ARRAY) && last->type.ref &&
+	    last->type.ref->c < 0)
+		return last;
+	return NULL;
+}
+
+/* Find the subobject type and its flat slot span at a flat initializer slot. */
+static int init_slot_target(Type *t, long long rel, Type *out, int *span)
+{
+	int bt = t->t & T_BTYPE;
+	Symbol *m;
+	*span = 1;
+	if (t->t & T_ARRAY)
+	{
+		int one, count;
+		if (!t->ref)
+			return 0;
+		one = init_slot_count(&t->ref->type);
+		if (one < 1)
+			one = 1;
+		count = t->ref->c > 0 ? t->ref->c : 1;
+		if (rel < 0 || rel >= (long long)count * one)
+			return 0;
+		if (rel == 0)
+		{
+			*out = *t;
+			*span = count * one;
+			return 1;
+		}
+		return init_slot_target(&t->ref->type, rel % one, out, span);
+	}
+	if (bt == T_STRUCT)
+	{
+		long long off = 0;
+		for (m = t->ref ? t->ref->next : NULL; m; m = m->next)
+		{
+			int n;
+			if (m->init_skip)
+				continue;
+			n = init_slot_count(&m->type);
+			if (n < 1)
+				n = 1;
+			if (rel == off)
+			{
+				*out = m->type;
+				*span = n;
+				return 1;
+			}
+			if (rel > off && rel < off + n)
+				return init_slot_target(&m->type, rel - off, out, span);
+			off += n;
+		}
+		return 0;
+	}
+	if (bt == T_UNION)
+	{
+		for (m = t->ref ? t->ref->next : NULL; m; m = m->next)
+			if (!m->init_skip)
+				break;
+		if (!m)
+			return 0;
+		if (rel == 0)
+		{
+			*out = m->type;
+			*span = init_slot_count(&m->type);
+			return 1;
+		}
+		return init_slot_target(&m->type, rel, out, span);
+	}
+	*out = *t;
+	return 1;
+}
+
+/* Infer how many flexible-array elements a struct initializer supplies. */
+static int infer_struct_flex_len(Type *type, int *out_count)
+{
+	Symbol *flex = struct_flex_last_member(type);
+	Symbol *m;
+	long long fixed_slots = 0, slot = 0, max_slot = 0;
+	int elem_slots, depth = 0, valid = 0, n, i;
+	if (!flex)
+		return 0;
+	for (m = type->ref->next; m && m != flex; m = m->next)
+	{
+		int ns;
+		if (m->init_skip)
+			continue;
+		ns = init_slot_count(&m->type);
+		fixed_slots += ns > 0 ? ns : 1;
+	}
+	elem_slots = init_slot_count(&flex->type.ref->type);
+	if (elem_slots < 1)
+		elem_slots = 1;
+	tok_capture_begin();
+	if (token == TK_BEGIN)
+	{
+		valid = 1;
+		do
+		{
+			if (token == TK_BEGIN)
+				depth++;
+			else if (token == TK_END)
+				depth--;
+			get_token();
+		} while (depth > 0 && token != TK_EOF);
+	}
+	else
+	{
+		while (token != TK_SEMICOLON && token != TK_COMMA &&
+		       token != TK_EOF)
+			get_token();
+	}
+	tok_capture_rewind();
+	if (!valid)
+		return 0;
+	n = tok_capture_count();
+	if (n <= 0 || tok_capture_code(0) != TK_BEGIN)
+		return 0;
+	i = 1;
+	while (i < n)
+	{
+		int c = tok_capture_code(i);
+		int end;
+		if (c == TK_END || c == TK_EOF)
+			break;
+		if (c == TK_COMMA)
+		{
+			i++;
+			continue;
+		}
+		end = infer_skip_expr(i, n);
+		if (c == TK_DOT)
+		{
+			int j = i + 1;
+			Symbol *dm = NULL;
+			long long idx = 0;
+			if (j < end && tok_capture_code(j) >= TK_IDENT)
+			{
+				dm = init_find_member(type, tok_capture_code(j));
+				j++;
+			}
+			while (j < end && tok_capture_code(j) != TK_ASSIGN)
+			{
+				if (tok_capture_code(j) == TK_OPENBR &&
+				    j + 1 < end && tok_capture_code(j + 1) == TK_CINT)
+					idx = tok_capture_value(j + 1);
+				j++;
+			}
+			if (j < end && tok_capture_code(j) == TK_ASSIGN)
+				j++;
+			if (dm == flex)
+			{
+				long long cnt = idx + 1;
+				if (j < end && tok_capture_code(j) == TK_CSTR &&
+				    elem_slots == 1)
+				{
+					int sc = tok_capture_strcount(j);
+					cnt = idx + (sc > 0 ? sc : 1);
+				}
+				slot = fixed_slots + cnt * elem_slots;
+			}
+			else if (dm)
+			{
+				slot = infer_member_slot_offset(type, dm) + 1;
+			}
+		}
+		else
+		{
+			int consumed = 1;
+			if (slot >= fixed_slots)
+			{
+				if (c == TK_CSTR && elem_slots == 1)
+				{
+					int sc = tok_capture_strcount(i);
+					consumed = sc > 0 ? sc : 1;
+				}
+				else if (c == TK_BEGIN)
+					consumed = elem_slots;
+			}
+			else
+			{
+				Type tgt;
+				int span = 1;
+				if (init_slot_target(type, slot, &tgt, &span))
+				{
+					if (c == TK_BEGIN)
+						consumed = span > 0 ? span : 1;
+					else if (c == TK_CSTR && (tgt.t & T_ARRAY))
+						consumed = span > 0 ? span : 1;
+				}
+			}
+			slot += consumed;
+		}
+		if (slot > max_slot)
+			max_slot = slot;
+		i = end;
+		if (i < n && tok_capture_code(i) == TK_COMMA)
+			i++;
+	}
+	if (max_slot <= fixed_slots)
+	{
+		*out_count = 0;
+		return 1;
+	}
+	*out_count = (int)((max_slot - fixed_slots + elem_slots - 1) /
+	                   elem_slots);
+	return 1;
+}
+
+/* Clone a struct type with a concrete flexible-array length for one object. */
+static Type clone_struct_with_flex_len(Type *type, int count)
+{
+	Type out = *type;
+	Symbol *src = type->ref;
+	Symbol *head = (Symbol *)mallocz(sizeof(Symbol));
+	Symbol *tail = head;
+	Symbol *m;
+	int align, orig_size, elem_align, elem_size;
+	if (!src)
+		return out;
+	head->v = src->v;
+	head->r = src->r;
+	head->c = src->c;
+	for (m = src->next; m; m = m->next)
+	{
+		Symbol *copy = (Symbol *)mallocz(sizeof(Symbol));
+		*copy = *m;
+		copy->next = NULL;
+		if (m == struct_flex_last_member(type) && m->type.ref)
+		{
+			Symbol *aref = (Symbol *)mallocz(sizeof(Symbol));
+			*aref = *m->type.ref;
+			aref->c = count;
+			aref->next = NULL;
+			aref->prev_tok = NULL;
+			copy->type.ref = aref;
+		}
+		tail->next = copy;
+		tail = copy;
+	}
+	orig_size = type_size(type, &align);
+	head->c = src->c;
+	head->flex_extra = 0;
+	m = struct_flex_last_member(type);
+	if (m && m->type.ref)
+	{
+		elem_size = type_size(&m->type.ref->type, &elem_align);
+		if (m->c + count * elem_size > orig_size)
+			head->flex_extra = m->c + count * elem_size - orig_size;
+	}
+	out.ref = head;
+	return out;
 }
 
 static int token_is_typedef(int v);
@@ -655,6 +1040,14 @@ void external_declaration(int l)
 						inferred = infer_array_len(&type);
 						if (inferred >= 0)
 							type.ref->c = inferred;
+					}
+					else if ((type.t & T_BTYPE) == T_STRUCT &&
+					         struct_flex_last_member(&type))
+					{
+						int flex_count;
+						if (infer_struct_flex_len(&type, &flex_count) &&
+						    flex_count > 0)
+							type = clone_struct_with_flex_len(&type, flex_count);
 					}
 				}
 
@@ -1007,6 +1400,9 @@ static void init_cursor_advance_level(InitCursor *cur, int L)
 static int init_designator_index(void)
 {
 	int ix = 0;
+	long long cv;
+	if (try_const_expr(&cv))
+		return (int)cv;
 	if (token == TK_CINT)
 	{
 		ix = tkvalue;
@@ -1131,7 +1527,8 @@ static void initializer_aggregate_braced(Type *root, int base, Section *sec)
 						skip(TK_CLOSEBR);
 						if (ddepth != 0 || !root_is_array)
 							error("数组范围指示符只能用于顶层数组初始化");
-						skip(TK_ASSIGN);
+						if (token == TK_ASSIGN)
+							get_token();
 						count = root->ref ? root->ref->c : 0;
 						if (ix >= 0 && ix < count && ex >= ix)
 						{
@@ -1205,7 +1602,8 @@ static void initializer_aggregate_braced(Type *root, int base, Section *sec)
 			}
 			else
 			{
-				skip(TK_ASSIGN);
+				if (token == TK_ASSIGN)
+					get_token();
 				if (bad || ddepth <= 0 || ddepth > INIT_MAX_DEPTH)
 					init_discard_initializer();
 				else
@@ -1309,10 +1707,15 @@ static void initializer_flat(Type *type, int c, Section *sec)
 		esize = type_size(&elem, &ealign);
 		for (i = 0; i < cnt; i++)
 		{
+			if (token == TK_OPENBR || token == TK_DOT)
+				break;
 			if (i > 0)
 			{
 				if (token == TK_COMMA)
 				{
+					int nxt = decl_peek_next_token();
+					if (nxt == TK_OPENBR || nxt == TK_DOT)
+						break;
 					get_token();
 					if (token == TK_END || token == TK_CLOSEBR)
 						break;
@@ -1320,7 +1723,8 @@ static void initializer_flat(Type *type, int c, Section *sec)
 				else
 					break;
 			}
-			if (token == TK_END || token == TK_CLOSEBR)
+			if (token == TK_END || token == TK_CLOSEBR ||
+			    token == TK_OPENBR || token == TK_DOT)
 				break;
 			initializer_flat(&elem, c + i * esize, sec);
 		}
@@ -1331,6 +1735,8 @@ static void initializer_flat(Type *type, int c, Section *sec)
 		while (mem)
 		{
 			if (mem->init_skip) { mem = mem->next; continue; }
+			if (token == TK_OPENBR || token == TK_DOT)
+				break;
 			initializer_flat(&mem->type, c + mem->c, sec);
 			if (bt == T_UNION)
 				break;
@@ -1338,7 +1744,12 @@ static void initializer_flat(Type *type, int c, Section *sec)
 			if (mem)
 			{
 				if (token == TK_COMMA)
+				{
+					int nxt = decl_peek_next_token();
+					if (nxt == TK_OPENBR || nxt == TK_DOT)
+						break;
 					get_token();
+				}
 				else
 					break;
 			}

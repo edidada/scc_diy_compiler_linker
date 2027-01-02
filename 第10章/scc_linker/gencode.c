@@ -570,6 +570,58 @@ int pointed_size(Type *t)
  * 功能:	生成二元运算,对指针操作数进行一些特殊处理
  * op:		运算符类型
  **********************************************************/
+/* 将全局/静态对象地址加减整数常量折叠为带加数的符号地址，
+ * 使全局初始化器和成员/下标地址链在 PE 后端也保持 SC_GLOBAL|SC_SYM。 */
+static int op_is_addr_symbol(const Operand *opd)
+{
+    return (opd->r & (SC_VALMASK | SC_LVAL)) == SC_GLOBAL &&
+           (opd->r & SC_SYM);
+}
+
+static int op_is_integer_constant(const Operand *opd)
+{
+    int bt = opd->type.t & T_BTYPE;
+    if ((opd->r & (SC_VALMASK | SC_LVAL | SC_SYM)) != SC_GLOBAL)
+        return 0;
+    return bt == T_INT || bt == T_CHAR || bt == T_SHORT || bt == T_LONG;
+}
+
+static long long symbolic_addr_scale(const Type *type, long long value)
+{
+    if ((type->t & T_BTYPE) == T_PTR)
+        return value * pointed_size((Type *)type);
+    return value;
+}
+
+static int fold_symbolic_addr_binary(int op)
+{
+    Operand *lhs = optop - 1;
+    Operand *rhs = optop;
+
+    if (op == TK_PLUS && op_is_addr_symbol(lhs) &&
+        op_is_integer_constant(rhs)) {
+        lhs->value += symbolic_addr_scale(&lhs->type, rhs->value);
+        operand_pop();
+        return 1;
+    }
+    if (op == TK_PLUS && op_is_integer_constant(lhs) &&
+        op_is_addr_symbol(rhs)) {
+        long long off = symbolic_addr_scale(&rhs->type, lhs->value);
+        Operand folded = *rhs;
+        folded.value += off;
+        operand_pop();
+        *optop = folded;
+        return 1;
+    }
+    if (op == TK_MINUS && op_is_addr_symbol(lhs) &&
+        op_is_integer_constant(rhs)) {
+        lhs->value -= symbolic_addr_scale(&lhs->type, rhs->value);
+        operand_pop();
+        return 1;
+    }
+    return 0;
+}
+
 void gen_op(int op)
 {
 	int u, bt1, bt2;
@@ -577,6 +629,9 @@ void gen_op(int op)
 	
     bt1 = optop[-1].type.t & T_BTYPE;
     bt2 = optop[0].type.t & T_BTYPE;
+
+    if (fold_symbolic_addr_binary(op))
+        return;
 	
 	if (bt1 == T_PTR || bt2 == T_PTR) 
 	{
@@ -992,6 +1047,8 @@ Section *allocate_storage(Type *type, int r, int has_init, int v, int *addr)
     int size, align;
     Section *sec = NULL;
     size = type_size(type,&align);
+    if ((type->t & T_BTYPE) == T_STRUCT && type->ref && type->ref->flex_extra > 0)
+        size += type->ref->flex_extra;
 
 	if (size < 0)
 	{
