@@ -136,6 +136,14 @@ enum e_TokenCode
 	KW_TYPEOF,		// typeof关键字
 	KW_TYPEOF_ALT,		// __typeof__关键字
 	KW_TYPEOF_ALT2,	// __typeof关键字
+	KW_INLINE,		// inline关键字
+	KW_NORETURN,		// _Noreturn关键字
+	KW_THREAD_LOCAL,	// _Thread_local关键字
+	KW_AUTO,		// auto关键字
+	KW_REGISTER,		// register关键字
+	KW_ALIGNOF,		// _Alignof关键字
+	KW_ALIGNAS,		// _Alignas关键字
+	KW_ATOMIC,		// _Atomic关键字
 
 	/* 标识符 */
 	TK_IDENT
@@ -383,6 +391,7 @@ void argument_expression_list();
 void postfix_expression();
 void primary_expression();
 void sizeof_expression();
+void alignof_expression();
 void conditional_expression();
 void syntax_indent();
 /*******************************grammar.h end****************************/

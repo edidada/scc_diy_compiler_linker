@@ -1223,6 +1223,17 @@ FILE *preprocess_open(const char *fname){
     define_macro("__SCHAR_MAX__ 127", 1, "<builtin>");
     define_macro("__SHRT_MAX__ 32767", 1, "<builtin>");
     define_macro("_Bool int", 1, "<builtin>");
+    define_macro("__restrict restrict", 1, "<builtin>");
+    define_macro("__restrict__ restrict", 1, "<builtin>");
+    define_macro("__inline inline", 1, "<builtin>");
+    define_macro("__inline__ inline", 1, "<builtin>");
+    define_macro("__thread _Thread_local", 1, "<builtin>");
+    define_macro("__const const", 1, "<builtin>");
+    define_macro("__const__ const", 1, "<builtin>");
+    define_macro("__volatile volatile", 1, "<builtin>");
+    define_macro("__volatile__ volatile", 1, "<builtin>");
+    define_macro("__signed signed", 1, "<builtin>");
+    define_macro("__signed__ signed", 1, "<builtin>");
     define_macro("__builtin_expect(x,y) (x)", 1, "<builtin>");
     define_macro("__builtin_constant_p(x) 0", 1, "<builtin>");
     define_macro("__attribute__(x)", 1, "<builtin>");

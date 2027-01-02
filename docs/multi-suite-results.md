@@ -10,23 +10,32 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，M6 预处理器动态预定义宏/__VA_OPT__/标准头轮后）：
+当前基线（macos 分支，M7/M8 声明说明符与类型内建轮后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 47 | 47 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 48 | 48 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 100 | 28 | 9 | 13 | 3 |
+| `tinycc/tests/tests2` | 150 | 100 | 24 | 13 | 13 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| `chibicc/test` | 41 | 11 | 18 | 3 | 9 | 0 |
-| **合计** | **559** | **479** | **46** | **12** | **22** | **3** |
+| `chibicc/test` | 41 | 17 | 9 | 3 | 12 | 0 |
+| **合计** | **560** | **486** | **33** | **16** | **25** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
-- tinycc/tests2：输出不匹配（13，剩余为 `cleanup`/构造器/backtrace/VLA 重用/位域提升等真实差异）、缺少类型区分符（8：`inline`/`_Alignas`/`_Atomic`/`__thread` 等 C11/GNU 声明）、链接失败（9，其中 7 项为缺 `main` 的负向/驱动类用例）、缺少标识符或常量（4）、未声明 `'n'`（2，VLA 参数作用域/类型）、`asm`/`__asm__` 未声明（2）、缺少分号（2）、其余编译/类型错误若干（含 `__FUNCTION__`、computed goto/label、别名、复合字面量、`typeof_unqual` 等）。
+- tinycc/tests2：输出不匹配（13，剩余为 `cleanup`/构造器/backtrace/VLA 重用/位域提升等真实差异）、链接失败（13，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、缺少标识符或常量（4）、无效类型标识符（4，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、未声明 `'n'`（2，VLA 参数作用域/类型）、其余编译/类型错误若干（含 `__FUNCTION__`、`size_t`、computed goto/label、复合字面量等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
-- chibicc/test：41 项通过 11 项（新增 `macro.c`、`pragma-once.c`、`stdhdr.c`）；编译失败 18（`_Alignas`/`inline`/`_Thread_local`/`_Noreturn`、`:?` GNU 省略中间值、`__builtin_offsetof`/`__builtin_types_compatible_p`、`# 200` 行标记等），链接失败 3（`alloca` 与原子库符号），运行失败 9（位域布局、`_Bool` 语义、语句表达式 `sizeof` 副作用、VLA、可变参数等）。
+- chibicc/test：41 项通过 17 项（本轮新增 `builtin.c`、`compat.c`、`const.c`、`extern.c`、`offsetof.c`、`typedef.c`）；编译失败 9（GNU `?:` 省略中间值、`asm`、`__va_area__`、复合字面量常量初始化、`# 200` 行标记等），链接失败 3（`alloca`、原子符号、common 重复定义），运行失败 12（`_Alignas` 对齐、属性、位域布局、`_Bool` 语义、`typeof`/类型提升差异、语句表达式 `sizeof` 副作用、VLA、可变参数、TLS 行为等）。
+
+本轮修复（M7/M8 声明说明符与类型系统内建）：
+
+- 词法新增声明说明符关键字 `inline`、`_Noreturn`、`_Thread_local`、`auto`、`register`、`_Alignof`、`_Alignas`、`_Atomic`；预处理内置 GNU 别名宏 `__restrict`/`__restrict__`、`__inline`/`__inline__`、`__thread`、`__const`/`__volatile`/`__signed` 等映射到标准拼写。
+- 声明解析支持函数/存储类说明符按任意顺序出现，支持 C89 隐式 `int`（如 `const x;`、`volatile x;`、`auto **p;`）与仅带限定符的类型名/转换（如 `(const * const)&x`）；`_Alignof` 支持 `_Alignof(type-name)` 与 GNU `_Alignof expression`；`_Alignas(...)`/`_Atomic(type)` 语法可解析跳过；抽象函数参数列表支持 GNU `(...)` 仅省略号形式。
+- 新增 `__builtin_offsetof(type-name, member-designator)`：支持嵌套结构成员、匿名结构/联合体成员递归查找、`.` 成员链、`[常量表达式]` 数组下标和 typedef 结构体类型，按目标 ABI 的成员偏移计算结果。
+- 新增 `__builtin_types_compatible_p(type1, type2)`：顶层限定符忽略，递归比较指针所指限定符、数组元素与常量长度、函数返回/参数列表及可变参数标志、结构/联合体标签同一性、有符号/无符号与 `long long` 类型区分。
+- 新增回归 `tests/scc_suite/advanced/33_declaration_specifiers_builtins.c`，覆盖声明说明符、隐式 int、`_Alignof`、`offsetof` 嵌套/数组成员、`__builtin_types_compatible_p` 常见规则；PE compile/link-only 回归通过。
+- 影响：c-testsuite 保持 `220/220`；`tests/scc_suite` `47→48`；TinyCC tests2 保持 100/150；wacc 101/101；chibicc `11→17/41`（`builtin.c`、`compat.c`、`const.c`、`extern.c`、`offsetof.c`、`typedef.c` 通过）；多套件合计 `479/559→486/560`；PE `run_scc_suite.sh` `57/61→58/62`（4 项既有 PE 限制不变）。
 
 本轮修复（M6 预处理器与标准头：动态预定义宏、`__VA_OPT__`、GNU 逗号粘贴与最小标准头）：
 

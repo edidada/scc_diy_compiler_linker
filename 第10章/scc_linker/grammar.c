@@ -477,12 +477,14 @@ static int infer_array_len(Type *type)
 	}
 }
 
+static int token_is_typedef(int v);
+
 void external_declaration(int l)
 {
 	Type btype, type;
 	int v, has_init, r, addr;
 	int is_typedef = 0, is_extern = 0, is_static = 0;
-	int decl_qual = 0;
+	int decl_qual = 0, saw_decl_spec = 0;
 	Symbol *sym, *existing;
 	Section *sec = NULL;
 
@@ -493,6 +495,8 @@ void external_declaration(int l)
 	}
 
 	while (token == KW_TYPEDEF || token == KW_STATIC || token == KW_EXTERN ||
+	       token == KW_AUTO || token == KW_REGISTER || token == KW_INLINE ||
+	       token == KW_NORETURN || token == KW_THREAD_LOCAL || token == KW_ATOMIC ||
 	       token == KW_CONST || token == KW_VOLATILE || token == KW_RESTRICT)
 	{
 		if (token == KW_TYPEDEF) is_typedef = 1;
@@ -501,13 +505,24 @@ void external_declaration(int l)
 		else if (token == KW_CONST) decl_qual |= T_QCONST;
 		else if (token == KW_VOLATILE) decl_qual |= T_QVOLATILE;
 		else if (token == KW_RESTRICT) decl_qual |= T_QRESTRICT;
+		saw_decl_spec = 1;
 		syntax_state = SNTX_SP;
 		get_token();
 	}
 
 	if (!type_specifier(&btype)) 
 	{
-		expect("<类型区分符>");
+		/* C89 隐式 int：const x; / auto **p; 等仅带限定符或存储类的声明。 */
+		if ((saw_decl_spec &&
+		     (token >= TK_IDENT || token == TK_STAR || token == TK_OPENPA)) ||
+		    (token >= TK_IDENT && !token_is_typedef(token)))
+		{
+			btype = int_type;
+		}
+		else
+		{
+			expect("<类型区分符>");
+		}
 	}
 	btype.t |= decl_qual;
 	
@@ -689,8 +704,6 @@ static void initializer_rec(Type *type, int c, Section *sec);
 static void initializer_string(Type *type, int c, Section *sec);
 static int try_const_expr(long long *out);
 static int decl_peek_next_token(void);
-static int token_is_typedef(int v);
-
 /* Copy a global aggregate produced by a compound literal (or parenthesized
  * expression) into a global initializer target, including data relocations. */
 static void initializer_copy_global(Type *type, int c, Section *sec)
@@ -1693,6 +1706,8 @@ static void enum_specifier(Type *out)
 static int token_starts_type_name(int t)
 {
 	if (t == KW_CONST || t == KW_VOLATILE || t == KW_RESTRICT ||
+	    t == KW_INLINE || t == KW_NORETURN || t == KW_THREAD_LOCAL ||
+	    t == KW_AUTO || t == KW_REGISTER || t == KW_ATOMIC ||
 	    t == KW_SIGNED || t == KW_UNSIGNED || t == KW_LONG ||
 	    t == KW_SHORT || t == KW_INT || t == KW_CHAR || t == KW_VOID ||
 	    t == KW_FLOAT || t == KW_DOUBLE || t == KW_STRUCT || t == KW_UNION ||
@@ -1750,6 +1765,33 @@ int type_specifier(Type *type)
 			if (token == KW_CONST) qual |= T_QCONST;
 			else if (token == KW_VOLATILE) qual |= T_QVOLATILE;
 			else qual |= T_QRESTRICT;
+			syntax_state = SNTX_SP;
+			get_token();
+			continue;
+		}
+		if (token == KW_INLINE || token == KW_NORETURN || token == KW_THREAD_LOCAL ||
+		    token == KW_AUTO || token == KW_REGISTER || token == KW_ALIGNAS ||
+		    token == KW_ATOMIC)
+		{
+			if (token == KW_ALIGNAS || (token == KW_ATOMIC && decl_peek_next_token() == TK_OPENPA))
+			{
+				/* 语法层接受 _Alignas(...)/_Atomic(type-name) 声明形式。 */
+				get_token();
+				if (token == TK_OPENPA)
+				{
+					int depth = 1;
+					get_token();
+					while (token != TK_EOF && depth > 0)
+					{
+						if (token == TK_OPENPA) depth++;
+						else if (token == TK_CLOSEPA) depth--;
+						if (depth == 0) break;
+						get_token();
+					}
+					skip(TK_CLOSEPA);
+				}
+				continue;
+			}
 			syntax_state = SNTX_SP;
 			get_token();
 			continue;
@@ -1854,7 +1896,16 @@ int type_specifier(Type *type)
 		break;
 	}
 	if (!saw)
+	{
+		/* 仅带限定符的类型名/转换（如 const *）：隐式 int。 */
+		if (qual)
+		{
+			type->t = T_INT | qual;
+			type->ref = NULL;
+			return 1;
+		}
 		return 0;
+	}
 	if (base == T_FLOAT)
 		type->t = T_FLOAT;
 	else if (base == T_DOUBLE)
@@ -2451,6 +2502,13 @@ static void parse_param_list(Symbol **out_params, int *fc, int *out_variadic)
 	get_token(); /* '(' */
 	while (token != TK_CLOSEPA && token != TK_EOF)
 	{
+		if (token == TK_ELLIPSIS)
+		{
+			*fc = KW_CDECL;
+			is_variadic = 1;
+			get_token();
+			break;
+		}
 		if (!type_specifier(&pt))
 			error("无效类型标识符");
 		if ((pt.t & T_BTYPE) == T_VOID && token == TK_CLOSEPA)
@@ -2492,6 +2550,8 @@ static void parse_param_list(Symbol **out_params, int *fc, int *out_variadic)
 static int decl_token_starts_type(int t)
 {
 	if (t == KW_CONST || t == KW_VOLATILE || t == KW_RESTRICT ||
+	    t == KW_INLINE || t == KW_NORETURN || t == KW_THREAD_LOCAL ||
+	    t == KW_AUTO || t == KW_REGISTER || t == KW_ATOMIC ||
 	    t == KW_SIGNED || t == KW_UNSIGNED || t == KW_LONG ||
 	    t == KW_INT || t == KW_SHORT || t == KW_CHAR || t == KW_VOID ||
 	    t == KW_FLOAT || t == KW_DOUBLE ||
@@ -3122,6 +3182,13 @@ int is_type_specifier(int v)
 	case KW_TYPEOF:
 	case KW_TYPEOF_ALT:
 	case KW_TYPEOF_ALT2:
+	case KW_INLINE:
+	case KW_NORETURN:
+	case KW_THREAD_LOCAL:
+	case KW_AUTO:
+	case KW_REGISTER:
+	case KW_ALIGNAS:
+	case KW_ATOMIC:
 		return 1;
 	default:
 		break;
@@ -3880,6 +3947,9 @@ void unary_expression()
     case KW_SIZEOF:
 		sizeof_expression();
         break;
+	case KW_ALIGNOF:
+		alignof_expression();
+		break;
 	default:
 		postfix_expression();
 		break;
@@ -3936,6 +4006,47 @@ void sizeof_expression()
 		Type size_type = int_type;
 		size_type.t = T_LONG | T_QUNSIGNED;
 		operand_push(&size_type, SC_GLOBAL, size);
+	}
+}
+
+/* C11 _Alignof：支持 _Alignof(type-name) 与 GNU _Alignof expression。 */
+void alignof_expression()
+{
+	int align, size;
+	Type type;
+
+	get_token();
+	if (token == TK_OPENPA)
+	{
+		get_token();
+		if (is_type_specifier(token) || token == KW_TYPEDEF)
+		{
+			type_specifier(&type);
+			if (token != TK_CLOSEPA)
+				abstract_declarator(&type);
+			skip(TK_CLOSEPA);
+		}
+		else
+		{
+			expression();
+			type = optop->type;
+			operand_pop();
+			skip(TK_CLOSEPA);
+		}
+	}
+	else
+	{
+		unary_expression();
+		type = optop->type;
+		operand_pop();
+	}
+	size = type_size(&type, &align);
+	if (size < 0)
+		error("_Alignof计算类型对齐失败");
+	{
+		Type size_type = int_type;
+		size_type.t = T_LONG | T_QUNSIGNED;
+		operand_push(&size_type, SC_GLOBAL, align);
 	}
 }
 
@@ -4076,6 +4187,77 @@ static int generic_type_equal(Type *a, Type *b)
 	return 1;
 }
 
+/* C 类型兼容性判断（GCC __builtin_types_compatible_p）：
+ * 顶层限定符忽略，指针所指类型及其限定符保留比较；数组按元素类型与
+ * 已知常量长度比较；函数按返回类型、参数列表与可变参数标志比较；
+ * 结构体/联合体按同一标签符号判断。 */
+static int types_compatible_rec(Type *a, Type *b, int top)
+{
+	int qual = T_QCONST | T_QVOLATILE | T_QRESTRICT;
+	int signmask = T_QUNSIGNED | T_QSIGNED | T_QLONGLONG;
+	int ta, tb;
+
+	if (top)
+	{
+		Type ca = *a, cb = *b;
+		ca.t &= ~qual;
+		cb.t &= ~qual;
+		return types_compatible_rec(&ca, &cb, 0);
+	}
+	if (!top && (a->t & qual) != (b->t & qual))
+		return 0;
+	ta = a->t & T_BTYPE;
+	tb = b->t & T_BTYPE;
+	if (ta != tb)
+		return 0;
+	if ((a->t & T_ARRAY) != (b->t & T_ARRAY))
+		return 0;
+	if ((a->t & signmask) != (b->t & signmask))
+		return 0;
+	if (a->t & T_ARRAY)
+	{
+		if (!a->ref || !b->ref)
+			return 0;
+		if (a->ref->c >= 0 && b->ref->c >= 0 && a->ref->c != b->ref->c)
+			return 0;
+		return types_compatible_rec(&a->ref->type, &b->ref->type, 0);
+	}
+	if (ta == T_PTR)
+	{
+		if (!a->ref || !b->ref)
+			return a->ref == b->ref;
+		return types_compatible_rec(&a->ref->type, &b->ref->type, 0);
+	}
+	if (ta == T_FUNC)
+	{
+		Symbol *pa, *pb;
+		if (!a->ref || !b->ref)
+			return a->ref == b->ref;
+		if (!!(a->t & T_QVARIADIC) != !!(b->t & T_QVARIADIC))
+			return 0;
+		if (!types_compatible_rec(&a->ref->type, &b->ref->type, 1))
+			return 0;
+		pa = a->ref->next;
+		pb = b->ref->next;
+		while (pa && pb)
+		{
+			if (!types_compatible_rec(&pa->type, &pb->type, 1))
+				return 0;
+			pa = pa->next;
+			pb = pb->next;
+		}
+		return pa == NULL && pb == NULL;
+	}
+	if (ta == T_STRUCT || ta == T_UNION)
+		return a->ref == b->ref;
+	return 1;
+}
+
+static int types_compatible_p(Type *a, Type *b)
+{
+	return types_compatible_rec(a, b, 1);
+}
+
 static void generic_control_type(Type *src, Type *out)
 {
 	int t = src->t;
@@ -4184,6 +4366,122 @@ static void generic_selection(void)
 	tok_snap_replay_tail(chosen);
 	tok_snap_free(chosen);
 	assignment_expression();
+}
+
+/* __builtin_offsetof(type-name, member-designator) */
+static int offsetof_find_member(Type *t, int name, int *off, Type *out, int depth)
+{
+	Symbol *m;
+	if (depth > 16 || !t || !t->ref)
+		return 0;
+	if ((t->t & T_ARRAY) ||
+	    ((t->t & T_BTYPE) != T_STRUCT && (t->t & T_BTYPE) != T_UNION))
+		return 0;
+	for (m = t->ref->next; m; m = m->next)
+	{
+		int mname = m->v & ~SC_MEMBER;
+		if (mname != 0 && mname == name)
+		{
+			*off += m->c;
+			*out = m->type;
+			return 1;
+		}
+		if (m->anon_group)
+		{
+			int saved = *off;
+			*off += m->c;
+			if (offsetof_find_member(&m->type, name, off, out, depth + 1))
+				return 1;
+			*off = saved;
+		}
+	}
+	return 0;
+}
+
+static long long offsetof_designator(Type *type, int *depth_out)
+{
+	int off = 0;
+	Type cur = *type;
+	int guard = 0;
+
+	if (token < TK_IDENT)
+		error("offsetof 需要成员标识符");
+	while (token >= TK_IDENT || token == TK_DOT || token == TK_OPENBR)
+	{
+		if (++guard > 32)
+			error("offsetof 成员指示符过于复杂");
+		if (token == TK_OPENBR)
+		{
+			long long idx = 0;
+			int esize, ealign;
+			Type elem;
+			get_token();
+			if (!try_const_expr(&idx))
+				error("offsetof 数组下标必须是常量表达式");
+			if (token != TK_CLOSEBR)
+				error("offsetof 缺少']'");
+			get_token();
+			if (!(cur.t & T_ARRAY) || !cur.ref)
+				error("offsetof 下标作用于非数组类型");
+			elem = cur.ref->type;
+			esize = type_size(&elem, &ealign);
+			off += (int)(idx * esize);
+			cur = elem;
+		}
+		else
+		{
+			int name;
+			if (token == TK_DOT)
+				get_token();
+			if (token < TK_IDENT)
+				error("offsetof 需要成员标识符");
+			name = token;
+			get_token();
+			if (!offsetof_find_member(&cur, name, &off, &cur, 0))
+				error("offsetof 未找到成员: %s", get_tkstr(name));
+		}
+	}
+	*depth_out = off;
+	return off;
+}
+
+static void builtin_offsetof_expression(void)
+{
+	Type type, cur;
+	int off = 0;
+	Type sz_type;
+
+	skip(TK_OPENPA);
+	if (!type_specifier(&type))
+		error("offsetof 需要类型名");
+	if (token != TK_COMMA)
+		abstract_declarator(&type);
+	skip(TK_COMMA);
+	offsetof_designator(&type, &off);
+	skip(TK_CLOSEPA);
+	sz_type = int_type;
+	sz_type.t = T_LONG | T_QUNSIGNED;
+	operand_push(&sz_type, SC_GLOBAL, off);
+}
+
+static void builtin_types_compatible_expression(void)
+{
+	Type a, b;
+	int res;
+
+	skip(TK_OPENPA);
+	if (!type_specifier(&a))
+		error("__builtin_types_compatible_p 需要类型名");
+	if (token != TK_COMMA)
+		abstract_declarator(&a);
+	skip(TK_COMMA);
+	if (!type_specifier(&b))
+		error("__builtin_types_compatible_p 需要类型名");
+	if (token != TK_CLOSEPA)
+		abstract_declarator(&b);
+	skip(TK_CLOSEPA);
+	res = types_compatible_p(&a, &b);
+	operand_push(&int_type, SC_GLOBAL, res);
 }
 
 void primary_expression()
@@ -4334,6 +4632,14 @@ void primary_expression()
 			expect("标识符或常量");
 		 if (t >= TK_IDENT) {
 			 const char *bname = ((TkWord *)tktable.data[t])->spelling;
+			 if (bname && !strcmp(bname, "__builtin_offsetof")) {
+				 builtin_offsetof_expression();
+				 break;
+			 }
+			 if (bname && !strcmp(bname, "__builtin_types_compatible_p")) {
+				 builtin_types_compatible_expression();
+				 break;
+			 }
 			 if (bname && !strcmp(bname, "__builtin_va_start")) {
 				 skip(TK_OPENPA);
 				 skip(TK_CLOSEPA);

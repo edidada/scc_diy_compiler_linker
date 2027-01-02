@@ -45,6 +45,7 @@
 - M7/M8 类型与声明补充（`typeof`/`__typeof__` 类型区分符、不完整数组暂定定义存储、typedef 数组描述符独立克隆与各声明长度分别推断、不完整数组类型复合字面量长度推断与数组左值退化）：c-testsuite 保持 `220/220`；`tests/scc_suite` 44→45；TinyCC tests2 `99→100/150`（`39_typedef.c` 通过）；wacc 101/101；多套件合计 `464/515→466/516`；PE `run_scc_suite.sh` 54/58→55/59（4 项既有 PE 限制不变）。
 
 - M6 预处理器与标准头补充（动态 `__DATE__`/`__TIME__`/`__TIMESTAMP__`/`__BASE_FILE__`、C23 `__VA_OPT__`、GNU `, ## __VA_ARGS__` 空实参、字符串化空白传递、`stdalign.h`/`stdnoreturn.h` 与 `stdbool.h` `_Bool` 映射）后：c-testsuite 保持 `220/220`；`tests/scc_suite` 46→47；chibicc `8→11/41`（`macro.c`、`pragma-once.c`、`stdhdr.c` 通过）；TinyCC tests2 保持 100/150，wacc 101/101，多套件合计 `475/558→479/559`；PE `run_scc_suite.sh` 56/60→57/61（4 项既有 PE 限制不变）。
+- M7/M8 声明说明符与类型内建补充（`inline`/`_Noreturn`/`_Thread_local`/`auto`/`register`/`_Atomic`/`_Alignof`/`_Alignas` 语法、C89 隐式 `int`、GNU `(...)` 原型、`__builtin_offsetof`、`__builtin_types_compatible_p`）后：c-testsuite 保持 `220/220`；`tests/scc_suite` 47→48；chibicc `11→17/41`（`builtin.c`、`compat.c`、`const.c`、`extern.c`、`offsetof.c`、`typedef.c` 通过）；TinyCC tests2 保持 100/150，wacc 101/101，多套件合计 `479/559→486/560`；PE `run_scc_suite.sh` 57/61→58/62（4 项既有 PE 限制不变）。
 
 ## 里程碑
 
@@ -73,7 +74,7 @@
 - [x] C11 `_Generic` 泛型选择：按控制表达式左值转换/数组与函数退化后的类型匹配关联类型或 `default`，保留指针层级 const 与有符号/无符号字符类型区分，支持 typedef 函数指针与 `long`/`long long` 字面量及算术提升（00219 通过）。
 - [x] C11 `_Static_assert` 声明：文件/块作用域解析，常量表达式可求值时校验真假，含 `_Generic`/`__builtin_types_compatible_p`/`__typeof__` 的合法类型表达式按括号平衡接受且不产生运行时代码（TinyCC 149/150）。
 - [x] `typeof`/`__typeof__` 类型区分符：支持 `typeof(type-name)` 与 `typeof(expression)`（保留顶层限定符、数组与函数类型），typedef 数组声明分别推断长度，不完整数组暂定定义保留声明类型供 `typeof` 使用，数组复合字面量推断长度并按地址退化（TinyCC `39_typedef.c` 通过）。
-- [x] `sizeof(expr)`、`sizeof(type)`、`sizeof` 数组退化规则。
+- [x] `sizeof(expr)`、`sizeof(type)`、`sizeof` 数组退化规则；C11 `_Alignof`、`__builtin_offsetof` 与 `__builtin_types_compatible_p` 类型内建。
 - [x] 数组声明符维度支持 `&&`/`||`/`?:` 常量表达式折叠，并支持最小 VLA 声明解析（00207）。
 - 验收：当前 `FAIL_COMPILE` 中声明/类型类用例全部消除。
 

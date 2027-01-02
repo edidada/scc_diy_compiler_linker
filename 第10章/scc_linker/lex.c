@@ -723,6 +723,14 @@ void init_lex()
 	{KW_TYPEOF,	NULL,	"typeof",	NULL,	NULL},
 	{KW_TYPEOF_ALT,	NULL,	"__typeof__",	NULL,	NULL},
 	{KW_TYPEOF_ALT2,	NULL,	"__typeof",	NULL,	NULL},
+	{KW_INLINE,	NULL,	"inline",	NULL,	NULL},
+	{KW_NORETURN,	NULL,	"_Noreturn",	NULL,	NULL},
+	{KW_THREAD_LOCAL,	NULL,	"_Thread_local",	NULL,	NULL},
+	{KW_AUTO,	NULL,	"auto",	NULL,	NULL},
+	{KW_REGISTER,	NULL,	"register",	NULL,	NULL},
+	{KW_ALIGNOF,	NULL,	"_Alignof",	NULL,	NULL},
+	{KW_ALIGNAS,	NULL,	"_Alignas",	NULL,	NULL},
+	{KW_ATOMIC,	NULL,	"_Atomic",	NULL,	NULL},
 	{0,				NULL,	NULL,	NULL,		NULL}
 	};
 
