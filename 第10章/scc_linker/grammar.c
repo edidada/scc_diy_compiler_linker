@@ -71,12 +71,156 @@ static int init_slot_count(Type *t)
 	return 1;
 }
 
+static int init_type_is_agg(Type *t);
+static Symbol *init_find_member(Type *t, int name);
+
+static long long infer_member_slot_offset(Type *t, Symbol *target)
+{
+	Symbol *m;
+	long long off = 0;
+	if (!t->ref)
+		return 0;
+	if (!(t->t & T_ARRAY) && (t->t & T_BTYPE) == T_UNION)
+		return 0;
+	for (m = t->ref->next; m; m = m->next)
+	{
+		int n;
+		if (m->init_skip)
+			continue;
+		if (m == target)
+			return off;
+		n = init_slot_count(&m->type);
+		off += n > 0 ? n : 1;
+	}
+	return off;
+}
+
+static int infer_slot_span(Type *t, long long rel, int *span)
+{
+	long long off = 0;
+	int bt = t->t & T_BTYPE;
+	*span = 1;
+	if (t->t & T_ARRAY)
+	{
+		int n = t->ref ? t->ref->c : 0;
+		int one = t->ref ? init_slot_count(&t->ref->type) : 1;
+		long long idx, inside;
+		if (one < 1)
+			one = 1;
+		if (n <= 0 || rel < 0 || rel >= (long long)n * one)
+			return 1;
+		idx = rel / one;
+		inside = rel % one;
+		(void)idx;
+		if (inside == 0)
+		{
+			*span = one;
+			return 1;
+		}
+		return infer_slot_span(&t->ref->type, inside, span);
+	}
+	if (bt == T_STRUCT)
+	{
+		Symbol *m;
+		for (m = t->ref ? t->ref->next : NULL; m; m = m->next)
+		{
+			int ss;
+			if (m->init_skip)
+				continue;
+			ss = init_slot_count(&m->type);
+			if (ss < 1)
+				ss = 1;
+			if (rel == off)
+			{
+				*span = ss;
+				return 1;
+			}
+			if (rel > off && rel < off + ss)
+				return infer_slot_span(&m->type, rel - off, span);
+			off += ss;
+		}
+		return 1;
+	}
+	if (bt == T_UNION)
+	{
+		Symbol *m = t->ref ? t->ref->next : NULL;
+		while (m && m->init_skip)
+			m = m->next;
+		if (!m)
+			return 1;
+		if (rel == 0)
+		{
+			int ss = init_slot_count(&m->type);
+			*span = ss > 0 ? ss : 1;
+			return 1;
+		}
+		return infer_slot_span(&m->type, rel, span);
+	}
+	return 1;
+}
+
+static int infer_skip_expr(int i, int n)
+{
+	int par = 0, br = 0, brace = 0;
+	while (i < n)
+	{
+		int c = tok_capture_code(i);
+		if (c == TK_EOF)
+			return i;
+		if (par == 0 && br == 0 && brace == 0 && (c == TK_COMMA || c == TK_END))
+			return i;
+		if (c == TK_OPENPA)
+			par++;
+		else if (c == TK_CLOSEPA && par > 0)
+			par--;
+		else if (c == TK_OPENBR)
+			br++;
+		else if (c == TK_CLOSEBR && br > 0)
+			br--;
+		else if (c == TK_BEGIN)
+			brace++;
+		else if (c == TK_END && brace > 0)
+			brace--;
+		i++;
+	}
+	return i;
+}
+
+
+static int infer_paren_is_aggregate(int i, int n)
+{
+	int depth = 0;
+	if (i >= n || tok_capture_code(i) != TK_OPENPA)
+		return 0;
+	while (i < n)
+	{
+		int c = tok_capture_code(i);
+		if (c == TK_OPENPA)
+			depth++;
+		else if (c == TK_CLOSEPA)
+		{
+			depth--;
+			if (depth == 0)
+				return 0;
+		}
+		else if (c == KW_STRUCT || c == KW_UNION)
+			return 1;
+		else if (c >= TK_IDENT)
+		{
+			Symbol *sym = sym_search(c);
+			if (sym && ((sym->type.t & T_BTYPE) == T_STRUCT ||
+			            (sym->type.t & T_BTYPE) == T_UNION))
+				return 1;
+		}
+		i++;
+	}
+	return 0;
+}
+
 static int infer_array_len(Type *type)
 {
 	int n, i, t;
-	int depth = 0, paren = 0, bracket = 0;
-	int cur = 0, max = 0, started = 0, designated = 0;
-	int saw_nested_brace = 0;
+	int depth = 0;
 	int valid_init = 0;
 
 	tok_capture_begin();
@@ -125,70 +269,197 @@ static int infer_array_len(Type *type)
 		}
 		return tok_capture_strcount(0);
 	}
-	if (tok_capture_code(0) != TK_BEGIN)
+	if (tok_capture_code(0) != TK_BEGIN || !type || !type->ref)
 		return 0;
-	i = 1;
-	while (i < n)
 	{
-		t = tok_capture_code(i);
-		i++;
-		if (depth == 0 && paren == 0 && bracket == 0 && t == TK_END)
+		int S = init_slot_count(&type->ref->type);
+		long long slot = 0, max_end = 0;
+		if (S < 1)
+			S = 1;
+		i = 1;
+		while (i < n)
 		{
-			if (started && cur + 1 > max)
-				max = cur + 1;
-			break;
-		}
-		if (t == TK_BEGIN)
-		{
-			if (depth == 0 && paren == 0 && bracket == 0)
+			t = tok_capture_code(i);
+			if (t == TK_END || t == TK_EOF)
+				break;
 			{
-				started = 1;
-				saw_nested_brace = 1;
-			}
-			depth++;
-			continue;
-		}
-		if (t == TK_END && depth > 0) { depth--; continue; }
-		if (t == TK_OPENPA) { paren++; continue; }
-		if (t == TK_CLOSEPA && paren > 0) { paren--; continue; }
-		if (depth == 0 && paren == 0 && bracket == 0 && t == TK_OPENBR)
-		{
-			if (i + 1 < n && tok_capture_code(i) == TK_CINT &&
-			    tok_capture_code(i + 1) == TK_CLOSEBR)
-			{
-				cur = tok_capture_value(i);
-				i += 2;
-				if (i < n && tok_capture_code(i) == TK_ASSIGN)
+				long long target = slot;
+				long long consumed = 1;
+				Type target_type = type->ref->type;
+				int has_desig = 0;
+				int is_range = 0;
+				long long range_hi = -1;
+				int j = i;
+				if (t == TK_OPENBR || t == TK_DOT)
+				{
+					Type cur = *type;
+					long long off = 0;
+					has_desig = 1;
+					while (j < n)
+					{
+						int c = tok_capture_code(j);
+						if (c == TK_OPENBR)
+						{
+							long long ix = 0;
+							j++;
+							if (j < n && tok_capture_code(j) == TK_CINT)
+							{
+								ix = tok_capture_value(j);
+								j++;
+							}
+							else if (j < n && tok_capture_code(j) >= TK_IDENT)
+							{
+								Symbol *s = sym_search(tok_capture_code(j));
+								ix = s ? s->c : 0;
+								j++;
+							}
+							if (j < n && tok_capture_code(j) == TK_ELLIPSIS)
+							{
+								long long ex = ix;
+								j++;
+								if (j < n && tok_capture_code(j) == TK_CINT)
+								{
+									ex = tok_capture_value(j);
+									j++;
+								}
+								else if (j < n && tok_capture_code(j) >= TK_IDENT)
+								{
+									Symbol *s = sym_search(tok_capture_code(j));
+									ex = s ? s->c : ix;
+									j++;
+								}
+								if (j < n && tok_capture_code(j) == TK_CLOSEBR)
+									j++;
+								if (j < n && tok_capture_code(j) == TK_ASSIGN)
+									j++;
+								is_range = 1;
+								range_hi = ex;
+								if (cur.t & T_ARRAY)
+								{
+									target_type = cur.ref->type;
+									off = (long long)ix * init_slot_count(&target_type);
+								}
+								break;
+							}
+							if (j < n && tok_capture_code(j) == TK_CLOSEBR)
+								j++;
+							if (!(cur.t & T_ARRAY) || !cur.ref)
+							{
+								off = 0;
+								break;
+							}
+							{
+								Type elem = cur.ref->type;
+								int es = init_slot_count(&elem);
+								if (es < 1)
+									es = 1;
+								off += (long long)ix * es;
+								cur = elem;
+								target_type = elem;
+							}
+						}
+						else if (c == TK_DOT)
+						{
+							int name;
+							Symbol *m;
+							j++;
+							name = (j < n) ? tok_capture_code(j) : 0;
+							if (j < n)
+								j++;
+							m = init_find_member(&cur, name);
+							if (!m)
+								break;
+							off += infer_member_slot_offset(&cur, m);
+							cur = m->type;
+							target_type = m->type;
+						}
+						else
+							break;
+						if (j >= n)
+							break;
+						c = tok_capture_code(j);
+						if (c != TK_OPENBR && c != TK_DOT)
+							break;
+					}
+					i = j;
+					if (i < n && tok_capture_code(i) == TK_ASSIGN)
+						i++;
+					target = off;
+					if (is_range)
+					{
+						long long end = (range_hi + 1) * S;
+						i = infer_skip_expr(i, n);
+						if (end > max_end)
+							max_end = end;
+						slot = end;
+						if (i < n && tok_capture_code(i) == TK_COMMA)
+							i++;
+						continue;
+					}
+				}
+				{
+					int nt = (i < n) ? tok_capture_code(i) : TK_EOF;
+					if (has_desig)
+					{
+						long long ts = init_slot_count(&target_type);
+						if (ts < 1)
+							ts = 1;
+						if (nt == TK_BEGIN)
+							consumed = ts;
+						else if (nt == TK_CSTR && (target_type.t & T_ARRAY))
+							consumed = ts;
+						else if (init_type_is_agg(&target_type) && nt == TK_OPENPA &&
+						         infer_paren_is_aggregate(i, n))
+							consumed = ts;
+						else if (init_type_is_agg(&target_type) && nt >= TK_IDENT)
+						{
+							Symbol *s = sym_search(nt);
+							if (s && init_type_is_agg(&s->type))
+								consumed = ts;
+						}
+					}
+					else
+					{
+						if (nt == TK_BEGIN)
+						{
+							if (slot % S == 0)
+								consumed = S;
+							else
+							{
+								int sp = 1;
+								infer_slot_span(&type->ref->type, slot % S, &sp);
+								consumed = sp;
+							}
+						}
+						else if (nt == TK_CSTR && (type->ref->type.t & T_ARRAY))
+						{
+							if (slot % S == 0)
+								consumed = S;
+							else
+							{
+								int sp = 1;
+								infer_slot_span(&type->ref->type, slot % S, &sp);
+								consumed = sp;
+							}
+						}
+						else if (init_type_is_agg(&type->ref->type) && nt == TK_OPENPA &&
+						         slot % S == 0 && infer_paren_is_aggregate(i, n))
+							consumed = S;
+					}
+					i = infer_skip_expr(i, n);
+					{
+						long long end = target + consumed;
+						if (end > max_end)
+							max_end = end;
+						slot = end;
+					}
+				}
+				if (i < n && tok_capture_code(i) == TK_COMMA)
 					i++;
-				started = 0;
-				designated = 1;
-				continue;
 			}
-			bracket++;
-			continue;
 		}
-		if (t == TK_CLOSEBR && bracket > 0) { bracket--; continue; }
-		if (depth == 0 && paren == 0 && bracket == 0 && t == TK_COMMA)
-		{
-			if (started && cur + 1 > max)
-				max = cur + 1;
-			cur++;
-			started = 0;
-			designated = 0;
-			continue;
-		}
-		if (depth == 0 && paren == 0 && bracket == 0 &&
-		    t != TK_ASSIGN && t != TK_CLOSEPA && t != TK_EOF)
-			started = 1;
+		return (int)((max_end + S - 1) / S);
 	}
-	(void)designated;
-	if (max > 0 && !saw_nested_brace && type && type->ref)
-	{
-		int slots = init_slot_count(&type->ref->type);
-		if (slots > 1)
-			max = (max + slots - 1) / slots;
-	}
-	return max;
 }
 
 void external_declaration(int l)
@@ -423,103 +694,477 @@ static void initializer_copy_global(Type *type, int c, Section *sec)
 	operand_pop();
 }
 
-static void initializer_array(Type *type, int c, Section *sec)
-{
-	Type elem;
-	int esize, ealign, count, idx = 0;
+static void initializer_anon_group(Symbol *first, int c, Section *sec);
+static int initializer_is_flat_aggregate(Type *type);
 
-	count = type->ref->c;
-	elem = type->ref->type;
-	type_size(&elem, &ealign);
+#define INIT_MAX_DEPTH 24
+
+typedef struct
+{
+	Symbol *sym;		/* struct/union member, NULL for array element */
+	int index;		/* array element index */
+	Type type;		/* selected subobject type */
+	int off;		/* absolute byte offset from enclosing object base */
+} InitStep;
+
+typedef struct
+{
+	Type root;
+	int base;
+	Section *sec;
+	InitStep steps[INIT_MAX_DEPTH];
+	int depth;
+	int done;
+} InitCursor;
+
+static int init_type_is_agg(Type *t)
+{
+	int bt;
+	if (t->t & T_ARRAY)
+		return t->ref != NULL;
+	bt = t->t & T_BTYPE;
+	return bt == T_STRUCT || bt == T_UNION;
+}
+
+static void init_make_array_step(Type *parent, int parent_off, int idx, InitStep *s)
+{
+	int esize, ealign;
+	Type elem = parent->ref->type;
 	esize = type_size(&elem, &ealign);
-	get_token(); /* '{' */
-	while (token != TK_END && token != TK_EOF)
+	s->sym = NULL;
+	s->index = idx;
+	s->type = elem;
+	s->off = parent_off + idx * esize;
+}
+
+static void init_make_member_step(int parent_off, Symbol *m, InitStep *s)
+{
+	s->sym = m;
+	s->index = 0;
+	s->type = m->type;
+	s->off = parent_off + m->c;
+}
+
+static Symbol *init_first_member(Type *agg)
+{
+	Symbol *m = agg->ref ? agg->ref->next : NULL;
+	while (m && m->init_skip)
+		m = m->next;
+	return m;
+}
+
+static Symbol *init_next_member(Type *agg, Symbol *cur)
+{
+	Symbol *m = cur ? cur->next : NULL;
+	while (m && m->init_skip)
+		m = m->next;
+	return m;
+}
+
+static int init_first_child_step(Type *parent, int parent_off, InitStep *s)
+{
+	if (parent->t & T_ARRAY)
 	{
-		int range_end = -1;
-		if (token == TK_OPENBR)
+		if (!parent->ref || parent->ref->c <= 0)
+			return 0;
+		init_make_array_step(parent, parent_off, 0, s);
+		return 1;
+	}
+	if ((parent->t & T_BTYPE) == T_STRUCT || (parent->t & T_BTYPE) == T_UNION)
+	{
+		Symbol *m = init_first_member(parent);
+		if (!m)
+			return 0;
+		init_make_member_step(parent_off, m, s);
+		return 1;
+	}
+	return 0;
+}
+
+static int init_next_child_step(Type *parent, int parent_off, InitStep *cur, InitStep *s)
+{
+	if (parent->t & T_ARRAY)
+	{
+		int idx = cur->index + 1;
+		if (!parent->ref || idx < 0 || idx >= parent->ref->c)
+			return 0;
+		init_make_array_step(parent, parent_off, idx, s);
+		return 1;
+	}
+	if ((parent->t & T_BTYPE) == T_UNION)
+		return 0;
+	if ((parent->t & T_BTYPE) == T_STRUCT)
+	{
+		Symbol *m = init_next_member(parent, cur->sym);
+		if (!m)
+			return 0;
+		init_make_member_step(parent_off, m, s);
+		return 1;
+	}
+	return 0;
+}
+
+static void init_cursor_descend(InitCursor *cur)
+{
+	while (cur->depth > 0 && cur->depth < INIT_MAX_DEPTH)
+	{
+		Type *pt = &cur->steps[cur->depth - 1].type;
+		int poff = cur->steps[cur->depth - 1].off;
+		InitStep next;
+		if (!init_type_is_agg(pt))
+			break;
+		if (!init_first_child_step(pt, poff, &next))
+			break;
+		cur->steps[cur->depth++] = next;
+	}
+}
+
+static void init_cursor_begin(InitCursor *cur)
+{
+	InitStep first;
+	cur->depth = 0;
+	cur->done = 0;
+	if (init_first_child_step(&cur->root, cur->base, &first))
+	{
+		cur->steps[0] = first;
+		cur->depth = 1;
+		init_cursor_descend(cur);
+	}
+	else
+		cur->done = 1;
+}
+
+static int init_step_is_first_child(Type *parent, InitStep *s)
+{
+	if (parent->t & T_ARRAY)
+		return s->index == 0;
+	if ((parent->t & T_BTYPE) == T_STRUCT || (parent->t & T_BTYPE) == T_UNION)
+		return s->sym && s->sym == init_first_member(parent);
+	return 0;
+}
+
+static int init_cursor_choose(InitCursor *cur)
+{
+	int L, j;
+	for (L = 0; L < cur->depth; L++)
+	{
+		if (!init_type_is_agg(&cur->steps[L].type))
+			continue;
+		for (j = L + 1; j < cur->depth; j++)
+			if (!init_step_is_first_child(&cur->steps[j - 1].type, &cur->steps[j]))
+				break;
+		if (j == cur->depth)
+			return L;
+	}
+	return -1;
+}
+
+static void init_cursor_advance_level(InitCursor *cur, int L)
+{
+	if (cur->done)
+		return;
+	cur->depth = L + 1;
+	while (cur->depth > 0)
+	{
+		int idx = cur->depth - 1;
+		Type *parent;
+		int poff;
+		InitStep next;
+		if (idx == 0)
 		{
-			int ix = 0;
-			get_token();
-			if (token == TK_CINT)
-			{
-				ix = tkvalue;
-				get_token();
-			}
-			else if (token >= TK_IDENT)
-			{
-				Symbol *s = sym_search(token);
-				ix = s ? s->c : 0;
-				get_token();
-			}
-			if (token == TK_ELLIPSIS)
-			{
-				int ex = ix;
-				get_token();
-				if (token == TK_CINT)
-				{
-					ex = tkvalue;
-					get_token();
-				}
-				else if (token >= TK_IDENT)
-				{
-					Symbol *s = sym_search(token);
-					ex = s ? s->c : ix;
-					get_token();
-				}
-				range_end = ex;
-			}
-			skip(TK_CLOSEBR);
-			skip(TK_ASSIGN);
-			idx = ix;
-		}
-		if (range_end >= idx && idx < count)
-		{
-			int first = idx;
-			int last = range_end;
-			int j;
-			if (last >= count)
-				last = count - 1;
-			if (sec)
-			{
-				Operand saved;
-				assignment_expression();
-				saved = *optop;
-				operand_pop();
-				for (j = first; j <= last; j++)
-				{
-					operand_push(&saved.type, saved.r, saved.value);
-					optop->sym = saved.sym;
-					init_variable(&elem, sec, c + j * esize, 0);
-				}
-			}
-			else
-			{
-				int keep;
-				void *snap;
-				tok_capture_begin();
-				initializer_rec(&elem, c + first * esize, sec);
-				tok_capture_stop();
-				keep = tok_capture_count() - 1;
-				snap = tok_capture_save(keep);
-				for (j = first + 1; j <= last; j++)
-				{
-					tok_snap_replay_tail(snap);
-					initializer_rec(&elem, c + j * esize, sec);
-				}
-				tok_snap_free(snap);
-			}
-			idx = last + 1;
+			parent = &cur->root;
+			poff = cur->base;
 		}
 		else
 		{
-			if (idx < count)
-				initializer_rec(&elem, c + idx * esize, sec);
+			parent = &cur->steps[idx - 1].type;
+			poff = cur->steps[idx - 1].off;
+		}
+		if (!(parent->t & T_ARRAY) && (parent->t & T_BTYPE) == T_UNION)
+		{
+			cur->depth--;
+			continue;
+		}
+		if (init_next_child_step(parent, poff, &cur->steps[idx], &next))
+		{
+			cur->steps[idx] = next;
+			cur->depth = idx + 1;
+			init_cursor_descend(cur);
+			return;
+		}
+		cur->depth--;
+	}
+	cur->done = 1;
+}
+
+static int init_designator_index(void)
+{
+	int ix = 0;
+	if (token == TK_CINT)
+	{
+		ix = tkvalue;
+		get_token();
+	}
+	else if (token >= TK_IDENT)
+	{
+		Symbol *s = sym_search(token);
+		ix = s ? s->c : 0;
+		get_token();
+	}
+	return ix;
+}
+
+static Symbol *init_find_member(Type *t, int name)
+{
+	Symbol *m;
+	if ((t->t & T_ARRAY) || !t->ref)
+		return NULL;
+	if ((t->t & T_BTYPE) != T_STRUCT && (t->t & T_BTYPE) != T_UNION)
+		return NULL;
+	for (m = t->ref->next; m; m = m->next)
+		if ((m->v & ~SC_MEMBER) == name)
+			return m;
+	return NULL;
+}
+
+static int init_is_first_anon_member(Type *parent, Symbol *sym)
+{
+	Symbol *m;
+	if (!sym || !sym->anon_group)
+		return 0;
+	for (m = parent->ref ? parent->ref->next : NULL; m; m = m->next)
+	{
+		if (m == sym)
+			return 1;
+		if (!m->init_skip && m->anon_group == sym->anon_group)
+			return 0;
+	}
+	return 1;
+}
+
+static void init_discard_initializer(void)
+{
+	if (token == TK_BEGIN)
+	{
+		int depth = 0;
+		do
+		{
+			if (token == TK_BEGIN)
+				depth++;
+			else if (token == TK_END)
+				depth--;
+			get_token();
+		} while (depth > 0 && token != TK_EOF);
+	}
+	else
+	{
+		assignment_expression();
+		operand_pop();
+	}
+}
+
+/* Parse a braced aggregate initializer with full C99 designator chains and
+ * sequential continuation after designated subobjects. */
+static void initializer_aggregate_braced(Type *root, int base, Section *sec)
+{
+	InitCursor cur;
+	InitStep dsteps[INIT_MAX_DEPTH];
+	int ddepth;
+	int root_is_array = (root->t & T_ARRAY) != 0;
+
+	cur.root = *root;
+	cur.base = base;
+	cur.sec = sec;
+	init_cursor_begin(&cur);
+	get_token(); /* '{' */
+	while (token != TK_END && token != TK_EOF)
+	{
+		if (token == TK_DOT || token == TK_OPENBR)
+		{
+			Type ctype = *root;
+			int coff = base;
+			int bad = 0;
+			int range_done = 0;
+			ddepth = 0;
+			while (token == TK_DOT || token == TK_OPENBR)
+			{
+				if (token == TK_DOT)
+				{
+					int name;
+					Symbol *m;
+					if ((ctype.t & T_ARRAY) ||
+					    ((ctype.t & T_BTYPE) != T_STRUCT && (ctype.t & T_BTYPE) != T_UNION))
+						error("成员指示符只能用于结构体或联合体");
+					get_token();
+					name = token;
+					if (name < TK_IDENT)
+						expect("成员变量名");
+					get_token();
+					m = init_find_member(&ctype, name);
+					if (!m)
+						error("没有此成员变量: %s", get_tkstr(name));
+					if (ddepth < INIT_MAX_DEPTH)
+						init_make_member_step(coff, m, &dsteps[ddepth]);
+					ddepth++;
+					coff += m->c;
+					ctype = m->type;
+				}
+				else
+				{
+					int ix, ex;
+					int count;
+					Type elem;
+					int esize, ealign;
+					get_token(); /* '[' */
+					ix = init_designator_index();
+					if (token == TK_ELLIPSIS)
+					{
+						get_token();
+						ex = init_designator_index();
+						skip(TK_CLOSEBR);
+						if (ddepth != 0 || !root_is_array)
+							error("数组范围指示符只能用于顶层数组初始化");
+						skip(TK_ASSIGN);
+						count = root->ref ? root->ref->c : 0;
+						if (ix >= 0 && ix < count && ex >= ix)
+						{
+							int first = ix;
+							int last = ex;
+							int j;
+							if (last >= count)
+								last = count - 1;
+							elem = root->ref->type;
+							esize = type_size(&elem, &ealign);
+							if (sec)
+							{
+								Operand saved;
+								assignment_expression();
+								saved = *optop;
+								operand_pop();
+								for (j = first; j <= last; j++)
+								{
+									operand_push(&saved.type, saved.r, saved.value);
+									optop->sym = saved.sym;
+									init_variable(&elem, sec, base + j * esize, 0);
+								}
+							}
+							else
+							{
+								int keep;
+								void *snap;
+								tok_capture_begin();
+								initializer_rec(&elem, base + first * esize, sec);
+								tok_capture_stop();
+								keep = tok_capture_count() - 1;
+								snap = tok_capture_save(keep);
+								for (j = first + 1; j <= last; j++)
+								{
+									tok_snap_replay_tail(snap);
+									initializer_rec(&elem, base + j * esize, sec);
+								}
+								tok_snap_free(snap);
+							}
+							{
+								InitStep last_step;
+								init_make_array_step(root, base, last, &last_step);
+								cur.steps[0] = last_step;
+								cur.depth = 1;
+								cur.done = 0;
+								init_cursor_advance_level(&cur, 0);
+							}
+						}
+						else
+							init_discard_initializer();
+						range_done = 1;
+						break;
+					}
+					skip(TK_CLOSEBR);
+					if (!(ctype.t & T_ARRAY) || !ctype.ref)
+						error("数组下标指示符只能用于数组");
+					count = ctype.ref->c;
+					if (ix < 0 || ix >= count)
+						bad = 1;
+					elem = ctype.ref->type;
+					esize = type_size(&elem, &ealign);
+					if (ddepth < INIT_MAX_DEPTH)
+						init_make_array_step(&ctype, coff, ix, &dsteps[ddepth]);
+					ddepth++;
+					coff += ix * esize;
+					ctype = elem;
+				}
+			}
+			if (range_done)
+			{
+			}
 			else
 			{
-				assignment_expression();
-				operand_pop();
+				skip(TK_ASSIGN);
+				if (bad || ddepth <= 0 || ddepth > INIT_MAX_DEPTH)
+					init_discard_initializer();
+				else
+				{
+					initializer_rec(&ctype, coff, sec);
+					memcpy(cur.steps, dsteps, ddepth * sizeof(InitStep));
+					cur.depth = ddepth;
+					cur.done = 0;
+					init_cursor_advance_level(&cur, ddepth - 1);
+				}
 			}
-			idx++;
+		}
+		else if (cur.done)
+		{
+			init_discard_initializer();
+		}
+		else
+		{
+			int Lsh = init_cursor_choose(&cur);
+			int L = cur.depth - 1;
+			InitStep chosen;
+			Type parent;
+			int pbase;
+			int handled_group = 0;
+			if (Lsh >= 0)
+			{
+				Type *st = &cur.steps[Lsh].type;
+				if (token == TK_BEGIN)
+					L = Lsh;
+				else if (token == TK_CSTR)
+				{
+					int j, found = -1;
+					for (j = Lsh; j < cur.depth; j++)
+						if (cur.steps[j].type.t & T_ARRAY)
+							found = j;
+					L = found >= 0 ? found : Lsh;
+				}
+				else
+				{
+					int bt = st->t & T_BTYPE;
+					if (!(st->t & T_ARRAY) && (bt == T_STRUCT || bt == T_UNION) &&
+					    !initializer_is_flat_aggregate(st))
+						L = Lsh;
+					else
+						L = cur.depth - 1;
+				}
+			}
+			chosen = cur.steps[L];
+			parent = (L == 0) ? cur.root : cur.steps[L - 1].type;
+			pbase = (L == 0) ? cur.base : cur.steps[L - 1].off;
+			if (token == TK_BEGIN && chosen.sym && chosen.sym->anon_group &&
+			    init_is_first_anon_member(&parent, chosen.sym))
+			{
+				int gid = chosen.sym->anon_group;
+				initializer_anon_group(chosen.sym, pbase, sec);
+				init_cursor_advance_level(&cur, L);
+				while (!cur.done && cur.depth > L && cur.steps[L].sym &&
+				       cur.steps[L].sym->anon_group == gid)
+					init_cursor_advance_level(&cur, L);
+				handled_group = 1;
+			}
+			if (!handled_group)
+			{
+				initializer_rec(&chosen.type, chosen.off, sec);
+				init_cursor_advance_level(&cur, L);
+			}
 		}
 		if (token == TK_COMMA)
 		{
@@ -531,6 +1176,11 @@ static void initializer_array(Type *type, int c, Section *sec)
 			break;
 	}
 	skip(TK_END);
+}
+
+static void initializer_array(Type *type, int c, Section *sec)
+{
+	initializer_aggregate_braced(type, c, sec);
 }
 
 static void initializer_flat(Type *type, int c, Section *sec);
@@ -625,93 +1275,7 @@ static void initializer_anon_group(Symbol *first, int c, Section *sec)
 
 static void initializer_struct(Type *type, int c, Section *sec)
 {
-	Symbol *mem;
-	get_token(); /* '{' */
-	mem = type->ref ? type->ref->next : NULL;
-	while (token != TK_END && token != TK_EOF)
-	{
-		while (mem && mem->init_skip && token != TK_DOT)
-			mem = mem->next;
-		if (token == TK_DOT)
-		{
-			int name;
-			int off = 0;
-			int bt;
-			Type *cur = type;
-			Symbol *target = NULL;
-			Symbol *top_target = NULL;
-			for (;;)
-			{
-				bt = cur->t & T_BTYPE;
-				if (bt != T_STRUCT && bt != T_UNION)
-					error("成员指示符只能用于结构体或联合体");
-				get_token();
-				name = token;
-				if (name < TK_IDENT)
-					expect("成员变量名");
-				get_token();
-				for (target = cur->ref ? cur->ref->next : NULL; target != NULL; target = target->next)
-				{
-					if ((target->v & ~SC_MEMBER) == name)
-						break;
-				}
-				if (!target)
-					error("没有此成员变量: %s", get_tkstr(name));
-				off += target->c;
-				if (!top_target)
-					top_target = target;
-				if (token == TK_DOT)
-				{
-					cur = &target->type;
-					continue;
-				}
-				break;
-			}
-			skip(TK_ASSIGN);
-			initializer_rec(&target->type, c + off, sec);
-			mem = top_target->next;
-		}
-		else
-		{
-			if (mem)
-			{
-				if (token == TK_BEGIN && mem->anon_group)
-				{
-					int gid = mem->anon_group;
-					initializer_anon_group(mem, c, sec);
-					if ((type->t & T_BTYPE) == T_UNION)
-						mem = NULL;
-					else
-					{
-						while (mem && mem->anon_group == gid)
-							mem = mem->next;
-					}
-				}
-				else
-				{
-					initializer_rec(&mem->type, c + mem->c, sec);
-					if ((type->t & T_BTYPE) == T_UNION)
-						mem = NULL;
-					else
-						mem = mem->next;
-				}
-			}
-			else
-			{
-				assignment_expression();
-				operand_pop();
-			}
-		}
-		if (token == TK_COMMA)
-		{
-			get_token();
-			if (token == TK_END)
-				break;
-		}
-		else
-			break;
-	}
-	skip(TK_END);
+	initializer_aggregate_braced(type, c, sec);
 }
 
 static int utf8_decode_all(const unsigned char *u, int len, int *out, int max)

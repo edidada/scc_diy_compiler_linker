@@ -38,7 +38,8 @@
 - M8 控制流补充（GNU `switch` case 范围 `case lo ... hi`、64 位有符号/无符号 switch 控制表达式与 case 常量表达式解析）：c-testsuite 保持 `220/220`；`tests/scc_suite` 37→38；TinyCC tests2 93→94（`118_switch.c` 通过）；wacc 101/101；多套件合计 `451/508→453/509`。
 - M6 词法补充（窄/宽字符串字面量中的 C99 通用字符名 `\uXXXX`/`\UXXXXXXXX` 按 UTF-8 编码，宽字符串初始化再解码为对应码点）：c-testsuite 保持 `220/220`；`tests/scc_suite` 38→39；TinyCC tests2 94→95（`97_utf8_string_literal.c` 通过）；wacc 101/101；多套件合计 `453/509→455/510`。
 - M6 预处理补充（`#if` 字符/转义常量、八/十六/二进制整数字面量、短路与条件求值、ISO C 空指令 `#`）：c-testsuite 保持 `220/220`；`tests/scc_suite` 39→40；TinyCC tests2 保持 `95/150`；wacc 101/101；多套件合计 `455/510→456/511`。
-- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 50/54 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
+- M7/M8 聚合初始化器补充（通用聚合初始化游标：混合指示符链 `[i].m[j].k`/`[i][j][k]`、指定子对象后的叶级续接、后续指示符重置、按槽位推断不完整数组长度）：c-testsuite 保持 `220/220`；`tests/scc_suite` 40→41；TinyCC tests2 `95→96/150`（`152_designator_chain.c` 通过）；wacc 101/101；多套件合计 `456/511→458/512`；PE `run_scc_suite.sh` 50/54→51/55（4 项既有 PE 限制不变）。
+- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 51/55 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
 
 ## 里程碑
 
@@ -61,7 +62,7 @@
 - [x] 函数指针与复杂声明符（数组指针、函数返回指针、数组形参退化）。
 - [x] 抽象函数参数声明符（如 `int f(int (int x), int)`、`int f(int (), int)`）及嵌套抽象声明符解析（00209）。
 - [x] ELF 后端临时槽随操作数弹栈释放，修复函数内大量表达式耗尽 256 个临时槽的问题（00200）。
-- [x] 全局/局部初始化器：标量、数组、聚合、嵌套、字符串拼接、数组长度推导。
+- [x] 全局/局部初始化器：标量、数组、聚合、嵌套、字符串拼接、数组长度推导；聚合初始化游标支持任意深度混合指示符链与指定子对象后的顺序续接，不完整数组长度按类型感知的标量槽位推断（TinyCC 152_designator_chain）。
 - [x] 复合字面量 `(type){...}`：支持全局静态初始化与函数内局部自动存储，00149/00150 通过。
 - [x] C11 `_Generic` 泛型选择：按控制表达式左值转换/数组与函数退化后的类型匹配关联类型或 `default`，保留指针层级 const 与有符号/无符号字符类型区分，支持 typedef 函数指针与 `long`/`long long` 字面量及算术提升（00219 通过）。
 - [x] `sizeof(expr)`、`sizeof(type)`、`sizeof` 数组退化规则。
