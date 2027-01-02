@@ -10,21 +10,29 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，M6 标准头 math.h 补齐轮后）：
+当前基线（macos 分支，M8 switch case 范围与 64 位 case 常量轮后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 37 | 37 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 38 | 38 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 93 | 33 | 10 | 14 | 3 |
+| `tinycc/tests/tests2` | 150 | 94 | 32 | 10 | 14 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| **合计** | **508** | **451** | **33** | **10** | **14** | **3** |
+| **合计** | **509** | **453** | **32** | **10** | **14** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
-- tinycc/tests2：输出不匹配（14，剩余为 `cleanup`/构造器/backtrace/VLA 重用/位域提升等真实差异）、缺少类型区分符（10：`inline`/`_Alignas`/`_Atomic`/`typeof`/`__thread` 等 C11/GNU 声明）、链接失败（10，其中 7 项为缺 `main` 的负向/驱动类用例）、缺少标识符或常量（4）、未声明 `'n'`（2，VLA 参数作用域/类型）、`asm`/`__asm__` 未声明（3）、类型尺寸未知（2）、其他（7，含 `__FUNCTION__`、switch/label、别名、复合字面量、静态断言等）。
+- tinycc/tests2：输出不匹配（14，剩余为 `cleanup`/构造器/backtrace/VLA 重用/位域提升等真实差异）、缺少类型区分符（10：`inline`/`_Alignas`/`_Atomic`/`typeof`/`__thread` 等 C11/GNU 声明）、链接失败（10，其中 7 项为缺 `main` 的负向/驱动类用例）、缺少标识符或常量（4）、未声明 `'n'`（2，VLA 参数作用域/类型）、`asm`/`__asm__` 未声明（2）、类型尺寸未知（2）、其他（6，含 `__FUNCTION__`、computed goto/label、别名、复合字面量、静态断言等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
+
+本轮修复（M8 控制流：GNU switch case 范围与 64 位 case 常量）：
+
+- `SwitchCase` 改为保存 64 位起止值 `lo`/`hi` 与范围标志 `is_range`；`case` 边界改用常量表达式解析，支持负值、字面量后缀、字符/枚举常量以及 `-9223372036854775807LL - 1LL` 等编译期算术。
+- `switch` 控制表达式不再强制压成 32 位 `int`：保留整数提升后的 `int`/`unsigned int`/`long`/`unsigned long`/`long long`/`unsigned long long` 类型，分派比较按对应宽度与符号性生成 64 位或 32 位比较，修复大范围 case 值的截断与无符号比较错误。
+- 支持 GNU `case lo ... hi` 范围标签：生成 `x >= lo` 且 `x <= hi` 的分派条件，区间内外正确跳转到 case 体或后续 case；普通 `case` 行为保持不变。
+- 新增回归 `tests/scc_suite/advanced/24_switch_case_ranges.c`，覆盖 32 位有符号范围、64 位有符号/无符号范围、`LLONG_MIN` 常量表达式边界及无符号最大常量；PE 分支保留 `int` 范围分派以验证 Windows 构建。
+- 影响：c-testsuite 保持 220/220；`tests/scc_suite` 37→38；TinyCC tests2 93→94（`118_switch.c` 通过）；wacc 101/101；多套件合计 451/508→453/509；PE `run_scc_suite.sh` 47/51→48/52（4 项既有 PE 限制不变）。
 
 本轮修复（M6 标准头：补齐 math.h 双精度数学函数声明）：
 

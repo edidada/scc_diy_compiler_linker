@@ -2154,7 +2154,9 @@ typedef struct FuncLabel
 
 typedef struct SwitchCase
 {
-	int value;
+	long long lo;
+	long long hi;
+	int is_range;
 	int offset;
 } SwitchCase;
 
@@ -2224,45 +2226,39 @@ static void label_statement(int *bsym, int *csym)
 	statement(bsym, csym);
 }
 
-static int parse_case_const(void)
+static long long parse_case_const(void)
 {
-	int sign = 1, val = 0;
-	if (token == TK_MINUS) { sign = -1; get_token(); }
-	else if (token == TK_PLUS) get_token();
-	if (token == TK_CINT)
-	{
-		val = tkvalue;
-		get_token();
-	}
-	else if (token == TK_CCHAR)
-	{
-		val = tkvalue;
-		get_token();
-	}
-	else if (token >= TK_IDENT)
-	{
-		Symbol *s = sym_search(token);
-		if (s) val = s->c;
-		get_token();
-	}
-	else
-		val = 0;
-	return sign * val;
+	long long val;
+	ce_failed = 0;
+	val = ce_expression();
+	if (ce_failed)
+		error("case 常量表达式无效");
+	return val;
 }
 
 static void case_statement(int *bsym, int *csym)
 {
 	SwitchCtx *ctx;
-	int val;
+	long long lo, hi;
+	int is_range = 0;
 	get_token();
-	val = parse_case_const();
+	lo = parse_case_const();
+	hi = lo;
+	if (token == TK_ELLIPSIS)
+	{
+		get_token();
+		hi = parse_case_const();
+		is_range = 1;
+	}
 	skip(TK_COLON);
 	if (switch_depth <= 0)
 		error("case 不在 switch 中");
 	ctx = &switch_stack[switch_depth - 1];
 	if (ctx->ncases < 256)
 	{
-		ctx->cases[ctx->ncases].value = val;
+		ctx->cases[ctx->ncases].lo = lo;
+		ctx->cases[ctx->ncases].hi = hi;
+		ctx->cases[ctx->ncases].is_range = is_range;
 		ctx->cases[ctx->ncases].offset = ind;
 		ctx->ncases++;
 	}
@@ -2284,12 +2280,20 @@ static void default_statement(int *bsym, int *csym)
 static void switch_statement(int *bsym, int *csym)
 {
 	SwitchCtx *ctx;
-	int addr, jdispatch, jbody_end, jfall = 0, i, jnot, endoff;
-	Type it = int_type;
+	int addr, jdispatch, jbody_end, jfall = 0, i, jnot, jskip, endoff;
+	Type it;
 
 	get_token();
 	skip(TK_OPENPA);
 	expression();
+	it = optop->type;
+	{
+		int bt = it.t & T_BTYPE;
+		if (bt == T_INT || bt == T_LONG)
+			it.t = bt | (it.t & (T_QLONGLONG | T_QUNSIGNED));
+		else
+			it = int_type;
+	}
 	allocate_storage(&it, SC_LOCAL, 0, 0, &addr);
 	operand_push(&it, SC_LOCAL | SC_LVAL, addr);
 	operand_swap();
@@ -2310,12 +2314,29 @@ static void switch_statement(int *bsym, int *csym)
 	backpatch(jdispatch, ind);
 	for (i = 0; i < ctx->ncases; i++)
 	{
-		operand_push(&int_type, SC_LOCAL | SC_LVAL, ctx->temp_addr);
-		operand_push(&int_type, SC_GLOBAL, ctx->cases[i].value);
-		gen_op(TK_EQ);
-		jnot = gen_jcc(0);
-		gen_jmpbackword(ctx->cases[i].offset);
-		backpatch(jnot, ind);
+		if (!ctx->cases[i].is_range)
+		{
+			operand_push(&it, SC_LOCAL | SC_LVAL, ctx->temp_addr);
+			operand_push(&it, SC_GLOBAL, ctx->cases[i].lo);
+			gen_op(TK_EQ);
+			jnot = gen_jcc(0);
+			gen_jmpbackword(ctx->cases[i].offset);
+			backpatch(jnot, ind);
+		}
+		else
+		{
+			operand_push(&it, SC_LOCAL | SC_LVAL, ctx->temp_addr);
+			operand_push(&it, SC_GLOBAL, ctx->cases[i].lo);
+			gen_op(TK_GEQ);
+			jskip = gen_jcc(0);
+			operand_push(&it, SC_LOCAL | SC_LVAL, ctx->temp_addr);
+			operand_push(&it, SC_GLOBAL, ctx->cases[i].hi);
+			gen_op(TK_LEQ);
+			jnot = gen_jcc(0);
+			gen_jmpbackword(ctx->cases[i].offset);
+			backpatch(jskip, ind);
+			backpatch(jnot, ind);
+		}
 	}
 	if (ctx->default_off >= 0)
 		gen_jmpbackword(ctx->default_off);

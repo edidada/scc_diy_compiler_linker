@@ -35,7 +35,8 @@
 - M6 预处理器与标准头补充（跨物理行函数宏调用、`#` 字符串化保留原始 token 空白、`stdatomic.h` 原子 load/store/compare-exchange 与 fence）：c-testsuite 保持 `220/220`；`tests/scc_suite` 33→35；TinyCC tests2 85→87（136_atomic_gcc_style、151_atomic_header 通过）；wacc 101/101；多套件合计 `439/504→443/506`。
 - 多测试集覆盖轮（GNU 空初始化器推断零长度数组、灵活数组成员尺寸与初始化、TinyCC `diff -Nbu` 输出比较对齐）：c-testsuite 保持 `220/220`；`tests/scc_suite` 35→36；TinyCC tests2 87→92（35_sizeof、38_multiple_array_index、71_macro_empty_arg、76_dollars_in_identifiers、80_flexarray 通过）；wacc 101/101；多套件合计 `443/506→449/507`。
 - M6 标准头补充（内置 `math.h` 补齐 C99 双精度数学函数声明与常量）：c-testsuite 保持 `220/220`；`tests/scc_suite` 36→37；TinyCC tests2 92→93（`24_math_library.c` 通过）；wacc 101/101；多套件合计 `449/507→451/508`。
-- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 47/51 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
+- M8 控制流补充（GNU `switch` case 范围 `case lo ... hi`、64 位有符号/无符号 switch 控制表达式与 case 常量表达式解析）：c-testsuite 保持 `220/220`；`tests/scc_suite` 37→38；TinyCC tests2 93→94（`118_switch.c` 通过）；wacc 101/101；多套件合计 `451/508→453/509`。
+- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 48/52 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
 
 ## 里程碑
 
