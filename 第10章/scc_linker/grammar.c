@@ -3294,6 +3294,10 @@ static void apply_decl_node(DeclNode *node, Type *base, Type *out)
 static void parse_param_list(Symbol **out_params, int *fc, int *out_variadic)
 {
 	Symbol *first = NULL, **plast = &first, *s;
+	TkWord *bound_tw[128];
+	Symbol *bound_prev[128];
+	int nbound = 0;
+	int bi;
 	int is_variadic = 0;
 	Type pt, result;
 	DeclNode *dn;
@@ -3324,6 +3328,15 @@ static void parse_param_list(Symbol **out_params, int *fc, int *out_variadic)
 		s = sym_push(n | SC_PARAMS, &pt, 0, 0);
 		*plast = s;
 		plast = &s->next;
+		if (n >= TK_IDENT && nbound < 128)
+		{
+			TkWord *tw = (TkWord *)tktable.data[n];
+			bound_tw[nbound] = tw;
+			bound_prev[nbound] = tw->sym_identifier;
+			s->prev_tok = tw->sym_identifier;
+			tw->sym_identifier = s;
+			nbound++;
+		}
 		if (token == TK_CLOSEPA)
 			break;
 		skip(TK_COMMA);
@@ -3337,6 +3350,8 @@ static void parse_param_list(Symbol **out_params, int *fc, int *out_variadic)
 	}
 	syntax_state = SNTX_DELAY;
 	skip(TK_CLOSEPA);
+	for (bi = nbound - 1; bi >= 0; bi--)
+		bound_tw[bi]->sym_identifier = bound_prev[bi];
 	if (token == TK_BEGIN)
 		syntax_state = SNTX_LF_HT;
 	else

@@ -14,19 +14,25 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 63 | 63 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 64 | 64 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 102 | 18 | 14 | 16 | 3 |
+| `tinycc/tests/tests2` | 150 | 103 | 16 | 14 | 17 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
 | `chibicc/test` | 41 | 26 | 4 | 2 | 9 | 0 |
-| **合计** | **575** | **512** | **22** | **16** | **25** | **3** |
+| **合计** | **576** | **514** | **20** | **16** | **26** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
-- tinycc/tests2：输出不匹配（15，含 `33_ternary_op.c` 运行值已一致但期望含 TinyCC 告警行，以及 `102_alignas.c` 的 `_Alignas` 实际对齐语义、`cleanup`/构造器/backtrace/VLA 重用/浮点字面量、`144_tls.c` 的线程局部存储行为差异等）、链接失败（14，含 `113_btdll.c` 缺 `tcc_backtrace`，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、无效类型标识符（6，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、未声明 `'n'`（2，VLA 参数作用域/类型）、`asm` 未声明（2）、其余编译/类型错误若干（含 computed goto/label、复合字面量、缺头文件等）。
+- tinycc/tests2：输出不匹配（17，含 `33_ternary_op.c` 运行值已一致但期望含 TinyCC 告警行，以及 `102_alignas.c` 的 `_Alignas` 实际对齐语义、`cleanup`/构造器/backtrace/VLA 重用/浮点字面量、`161_vla.c` 的运行时 VLA `sizeof` 尺寸、`144_tls.c` 的线程局部存储行为差异等）、链接失败（14，含 `113_btdll.c` 缺 `tcc_backtrace`，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、无效类型标识符（6，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、`asm` 未声明（2）、其余编译/类型错误若干（含 computed goto/label、复合字面量、缺头文件等；参数边界引用前序形参已不再报未声明）。
 - wacc：全部 101 个 valid 用例通过，无失败。
 - chibicc/test：41 项通过 26 项；编译失败 4（`asm`、`__va_area__`、全局地址初始化、computed goto），链接失败 2（`alloca`、原子符号），运行失败 9（`_Alignas` 对齐、属性、位域布局、局部栈布局指针差、`typeof`/类型提升差异、VLA、可变参数、TLS 行为、`line.c` 非标准 `#line` 行号期望等）。
+
+本轮修复（M7/M8 参数作用域：数组形参边界可引用前序形参）：
+
+- 在 `parse_param_list()` 解析每个具名形参后，将其临时绑定到词法符号表并记录原绑定，供后续形参声明中的数组边界表达式查找前序形参；参数列表解析完成后按逆序恢复原绑定，不影响函数体形参注册或外层同名符号。修复 `int (*p)[n]`、`int plane[][m]` 等写法在 `'n'未声明` 处中断的问题。
+- 新增回归 `tests/scc_suite/advanced/49_vla_param_scope.c`，覆盖原型与函数定义中后续形参数组边界引用前序形参、多维边界以及嵌套指针声明；ELF 执行与 PE compile/link-only 均通过。
+- 影响：c-testsuite 保持 `220/220`；`tests/scc_suite` `63→64`；TinyCC `tests/tests2` `102→103/150`（`100_c99array-decls.c` 通过；`161_vla.c` 从编译失败推进到输出不匹配，编译失败 `18→16`）；wacc 保持 `101/101`；chibicc 保持 `26/41`；多套件合计 `512/575→514/576`；PE `run_scc_suite.sh` `73/77→74/78`（4 项既有 PE 限制不变）。
 
 本轮修复（M7/M8 声明与类型系统：暂定定义弱符号、static 本地绑定、typedef 标签命名空间）：
 
