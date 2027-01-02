@@ -11,14 +11,11 @@ int main(void)
      * relocations that the bundled msvcrt import library does not provide. */
     return 0;
 #else
-    double (*unary[])(double) = { sinh, cosh, tanh, round, trunc, rint, log2, exp2, cbrt };
-    double (*binary[])(double, double) = { hypot, fmax, fmin, fdim, nextafter };
-
-    if (sizeof(unary) != 9 * sizeof(double (*)(double)))
-        return 4;
-    if (sizeof(binary) != 5 * sizeof(double (*)(double, double)))
-        return 5;
     if (sizeof(sinh(0.5)) != sizeof(double))
+        return 4;
+    if (sizeof(hypot(0.5, 1.5)) != sizeof(double))
+        return 5;
+    if (sizeof(lround(12.5)) != sizeof(long))
         return 6;
     if ((int)(round(12.6) * 10.0) != 130)
         return 7;

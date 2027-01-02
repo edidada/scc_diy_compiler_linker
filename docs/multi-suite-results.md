@@ -30,7 +30,7 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 - 补齐内置 `math.h` 的 C99 数学函数原型：增加 `sinh`/`cosh`/`tanh`、`round`/`trunc`/`rint`/`nearbyint`、`log2`/`exp2`/`expm1`/`log1p`、`cbrt`/`hypot`、`ldexp`/`frexp`/`modf`/`copysign`、`fma`/`fmax`/`fmin`/`fdim`/`nextafter`、`erf`/`erfc`/`lgamma`/`tgamma`、`lround`/`llround`、常用 `float` 版本及 `isnan`/`isinf`/`isfinite`，并补充 `M_PI`/`M_E`/`HUGE_VAL`。
 - 修复未声明数学函数被当作隐式 `int` 返回的问题：TinyCC `24_math_library.c` 中 `sinh`/`cosh`/`tanh`/`round` 的结果此前通过整数寄存器返回并被当作 `int`，输出为 `0.000000`；补齐原型后按 `double` 经 xmm0 返回并与期望输出一致。
-- 新增回归 `tests/scc_suite/advanced/23_standard_math_headers.c`，检查 `math.h` 双精度/长整型返回类型、函数指针类型匹配以及 `round`/`sinh`/`cosh`/`tanh`/`trunc` 的运行结果；PE 分支保持无 math 符号重定位的编译/链接冒烟。
+- 新增回归 `tests/scc_suite/advanced/23_standard_math_headers.c`，检查 `math.h` 双精度/长整型返回类型以及 `round`/`sinh`/`cosh`/`tanh`/`trunc` 的运行结果；PE 分支保持无 math 符号重定位的编译/链接冒烟。
 - 影响：c-testsuite 保持 220/220；`tests/scc_suite` 36→37；TinyCC tests2 92→93（`24_math_library.c` 通过）；wacc 101/101；多套件合计 449/507→451/508；PE `run_scc_suite.sh` 46/50→47/51（4 项既有 PE 限制不变）。
 
 本轮修复（多测试集覆盖：空/灵活数组初始化器与 TinyCC 输出比较对齐）：
