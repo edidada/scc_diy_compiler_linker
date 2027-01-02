@@ -733,6 +733,7 @@ void external_declaration(int l)
 static void initializer_rec(Type *type, int c, Section *sec);
 static void initializer_string(Type *type, int c, Section *sec);
 static int try_const_expr(long long *out);
+static int try_cf_const_expr(Type *target, long long *out);
 static int decl_peek_next_token(void);
 /* Copy a global aggregate produced by a compound literal (or parenthesized
  * expression) into a global initializer target, including data relocations. */
@@ -1602,6 +1603,17 @@ static void initializer_rec(Type *type, int c, Section *sec)
 			init_variable(type, sec, c, 0);
 			return;
 		}
+		if (!(type->t & T_ARRAY) &&
+		    (bt == T_CHAR || bt == T_SHORT || bt == T_INT || bt == T_LONG ||
+		     bt == T_FLOAT || bt == T_DOUBLE || bt == T_LDOUBLE))
+		{
+			if (try_cf_const_expr(type, &cv))
+			{
+				operand_push(type, SC_GLOBAL, cv);
+				init_variable(type, sec, c, 0);
+				return;
+			}
+		}
 	}
 	assignment_expression();
 	init_variable(type, sec, c, 0);
@@ -1670,23 +1682,31 @@ static void enum_specifier(Type *out)
 			get_token();
 			if (token == TK_ASSIGN)
 			{
+				long long cev;
 				get_token();
-				sign = 1;
-				if (token == TK_MINUS) { sign = -1; get_token(); }
-				else if (token == TK_PLUS) get_token();
-				if (token == TK_CINT)
+				if (try_const_expr(&cev))
 				{
-					nval = sign * tkvalue;
-					get_token();
-				}
-				else if (token >= TK_IDENT)
-				{
-					s = sym_search(token);
-					nval = s ? sign * s->c : 0;
-					get_token();
+					nval = (int)cev;
 				}
 				else
-					nval = 0;
+				{
+					sign = 1;
+					if (token == TK_MINUS) { sign = -1; get_token(); }
+					else if (token == TK_PLUS) get_token();
+					if (token == TK_CINT)
+					{
+						nval = sign * tkvalue;
+						get_token();
+					}
+					else if (token >= TK_IDENT)
+					{
+						s = sym_search(token);
+						nval = s ? sign * s->c : 0;
+						get_token();
+					}
+					else
+						nval = 0;
+				}
 				val = nval;
 			}
 			sym_push(name, &int_type, SC_GLOBAL, val);
@@ -2196,187 +2216,929 @@ typedef struct DeclNode
 static long long ce_expression(void);
 static int ce_failed;
 
-static long long ce_primary(void)
+/* Typed integer constant expression evaluator.  It tracks width, signedness
+ * and pointer scaling so array bounds, enum values, case labels and static
+ * initializers follow the usual arithmetic conversions. */
+typedef struct
 {
-    long long v = 0;
-    if (ce_failed)
-        return 0;
-    if (token == TK_PLUS) { get_token(); return ce_primary(); }
-    if (token == TK_MINUS) { get_token(); return -ce_primary(); }
-    if (token == TK_TILDE) { get_token(); return ~ce_primary(); }
-    if (token == TK_NOT) { get_token(); return !ce_primary(); }
-    if (token == TK_OPENPA)
+    unsigned long long v;
+    int uns;
+    int sz;
+    int ptr;
+    int ptr_sz;
+} CV;
+
+static CV cv_mk(unsigned long long v, int sz, int uns)
+{
+    CV r;
+    r.v = v;
+    r.sz = sz;
+    r.uns = uns;
+    r.ptr = 0;
+    r.ptr_sz = 1;
+    if (sz == 1) r.v &= 0xffULL;
+    else if (sz == 2) r.v &= 0xffffULL;
+    else if (sz == 4) r.v &= 0xffffffffULL;
+    return r;
+}
+
+static CV cv_ptr(unsigned long long v, int ptr_sz)
+{
+    CV r = cv_mk(v, 8, 1);
+    r.ptr = 1;
+    r.ptr_sz = ptr_sz > 0 ? ptr_sz : 1;
+    return r;
+}
+
+static long long cv_signed(CV a)
+{
+    if (a.ptr || a.uns)
+        return (long long)a.v;
+    switch (a.sz)
     {
-        get_token();
-        if (is_type_specifier(token) || token == KW_TYPEDEF)
+    case 1: return (signed char)a.v;
+    case 2: return (short)a.v;
+    case 4: return (int)a.v;
+    default: return (long long)a.v;
+    }
+}
+
+static unsigned long long cv_unsigned(CV a)
+{
+    if (!a.ptr && !a.uns && a.sz < 8)
+        return (unsigned long long)cv_signed(a) & ((a.sz == 4) ? 0xffffffffULL : ((a.sz == 2) ? 0xffffULL : 0xffULL));
+    return a.v;
+}
+
+static CV cv_convert(CV a, int sz, int uns)
+{
+    unsigned long long bits = a.ptr ? a.v : (a.uns ? cv_unsigned(a) : (unsigned long long)cv_signed(a));
+    return cv_mk(bits, sz < 4 ? 4 : sz, uns);
+}
+
+static void cv_common(CV a, CV b, int *sz, int *uns)
+{
+    int as = a.ptr ? 8 : (a.sz < 4 ? 4 : a.sz);
+    int bs = b.ptr ? 8 : (b.sz < 4 ? 4 : b.sz);
+    int au = a.ptr || a.uns;
+    int bu = b.ptr || b.uns;
+    if (as > bs) { *sz = as; *uns = au; }
+    else if (bs > as) { *sz = bs; *uns = bu; }
+    else { *sz = as; *uns = au || bu; }
+}
+
+static int cv_truth(CV a)
+{
+    return a.ptr ? (a.v != 0) : (a.uns ? (cv_unsigned(a) != 0) : (cv_signed(a) != 0));
+}
+
+static CV cv_cast_type(Type *ct, CV v)
+{
+    int bt = ct->t & T_BTYPE;
+    int sz, al, uns;
+    if ((ct->t & T_ARRAY) || bt == T_PTR || bt == T_FUNC)
+    {
+        int psz = 1;
+        if (ct->ref && (ct->t & T_ARRAY))
+            psz = type_size(&ct->ref->type, &al);
+        else if (ct->ref && bt == T_PTR)
+            psz = type_size(&ct->ref->type, &al);
+        if (psz <= 0)
+            psz = 1;
+        return cv_ptr((unsigned long long)cv_signed(v), psz);
+    }
+    sz = type_size(ct, &al);
+    if (sz <= 0)
+        sz = 8;
+    if (sz < 4)
+        sz = bt == T_CHAR ? 1 : (bt == T_SHORT ? 2 : sz);
+    uns = (ct->t & T_QUNSIGNED) != 0;
+    if (bt == T_CHAR && (ct->t & T_QBOOL))
+        return cv_mk(cv_truth(v) ? 1 : 0, 1, 1);
+    {
+        unsigned long long bits = v.ptr ? v.v : (v.uns ? cv_unsigned(v) : (unsigned long long)cv_signed(v));
+        return cv_mk(bits, sz, uns);
+    }
+}
+
+static CV cv_conditional(int comma_ok);
+
+static CV cv_primary(void)
+{
+    CV v = cv_mk(0, 4, 0);
+    if (ce_failed)
+        return v;
+    if (token == TK_CINT)
+    {
+        unsigned long long uv = (unsigned long long)tkvalue64;
+        int sz = 4, uns = tkint_unsigned;
+        if (!uns)
         {
-            Type ct;
-            int sz, al;
-            if (!type_specifier(&ct)) { ce_failed = 1; return 0; }
-            if (token != TK_CLOSEPA)
-                abstract_declarator(&ct);
-            if (token != TK_CLOSEPA) { ce_failed = 1; return 0; }
-            get_token();
-            v = ce_primary();
-            if (!ce_failed && !(ct.t & T_ARRAY) && (ct.t & T_BTYPE) != T_PTR &&
-                (ct.t & T_BTYPE) != T_FUNC)
-            {
-                sz = type_size(&ct, &al);
-                if (sz == 4) v = (int)v;
-                else if (sz == 2) v = (short)v;
-                else if (sz == 1) v = (signed char)v;
-            }
-            return v;
+            if (uv <= 0x7fffffffULL) { sz = 4; uns = 0; }
+            else if (tkint_hex && uv <= 0xffffffffULL) { sz = 4; uns = 1; }
+            else if (uv <= 0x7fffffffffffffffULL) { sz = 8; uns = 0; }
+            else { sz = 8; uns = 1; }
         }
-        v = ce_expression();
-        if (token != TK_CLOSEPA) { ce_failed = 1; return 0; }
+        else
+            sz = (tkint_long >= 1 || uv > 0xffffffffULL) ? 8 : 4;
+        v = cv_mk(uv, sz, uns);
         get_token();
         return v;
     }
-    if (token == TK_CINT) { v = tkvalue64; get_token(); return v; }
-    if (token == TK_CCHAR) { v = tkvalue; get_token(); return v; }
+    if (token == TK_CCHAR)
+    {
+        v = cv_mk((unsigned long long)(long long)tkvalue, 4, 0);
+        get_token();
+        return v;
+    }
     if (token >= TK_IDENT)
     {
         Symbol *sym = sym_search(token);
-        if (sym && sym->r == SC_GLOBAL && (sym->type.t & T_BTYPE) == T_INT)
+        if (sym && sym->r == SC_GLOBAL &&
+            (sym->type.t & T_BTYPE) != T_FUNC && !(sym->type.t & T_ARRAY))
         {
-            v = sym->c;
+            v = cv_mk((unsigned long long)sym->c, 4, 0);
             get_token();
             return v;
         }
         ce_failed = 1;
-        return 0;
+        return v;
     }
     ce_failed = 1;
-    return 0;
+    return v;
 }
 
-static long long ce_mul(void)
+static CV cv_unary(void)
 {
-    long long v = ce_primary();
+    if (ce_failed)
+        return cv_mk(0, 4, 0);
+    if (token == TK_PLUS)
+    {
+        CV v;
+        get_token();
+        v = cv_unary();
+        if (v.sz < 4 && !v.ptr)
+            v = cv_convert(v, 4, v.uns);
+        return v;
+    }
+    if (token == TK_MINUS)
+    {
+        CV v;
+        int uns;
+        get_token();
+        v = cv_unary();
+        if (v.ptr)
+            return cv_mk(0ULL - v.v, 8, 1);
+        uns = v.uns;
+        if (v.sz < 4)
+            v = cv_convert(v, 4, uns);
+        if (uns)
+            return cv_mk(0ULL - cv_unsigned(v), v.sz, 1);
+        return cv_mk((unsigned long long)(-cv_signed(v)), v.sz, 0);
+    }
+    if (token == TK_TILDE)
+    {
+        CV v;
+        get_token();
+        v = cv_unary();
+        if (v.sz < 4 && !v.ptr)
+            v = cv_convert(v, 4, v.uns);
+        return cv_mk(~(v.uns ? cv_unsigned(v) : (unsigned long long)cv_signed(v)), v.sz, v.uns);
+    }
+    if (token == TK_NOT)
+    {
+        CV v;
+        get_token();
+        v = cv_unary();
+        return cv_mk(cv_truth(v) ? 0 : 1, 4, 0);
+    }
+    if (token == TK_OPENPA)
+    {
+        CV v;
+        get_token();
+        if (is_type_specifier(token) || token == KW_TYPEDEF)
+        {
+            Type ct;
+            if (!type_specifier(&ct)) { ce_failed = 1; return cv_mk(0, 4, 0); }
+            if (token != TK_CLOSEPA)
+                abstract_declarator(&ct);
+            if (token != TK_CLOSEPA) { ce_failed = 1; return cv_mk(0, 4, 0); }
+            get_token();
+            v = cv_unary();
+            return cv_cast_type(&ct, v);
+        }
+        v = cv_conditional(1);
+        if (token != TK_CLOSEPA) { ce_failed = 1; return cv_mk(0, 4, 0); }
+        get_token();
+        return v;
+    }
+    return cv_primary();
+}
+
+static CV cv_mul(void)
+{
+    CV v = cv_unary();
     while (!ce_failed && (token == TK_STAR || token == TK_DIVIDE || token == TK_MOD))
     {
-        int op = token; long long r;
+        int op = token;
+        CV r;
         get_token();
-        r = ce_primary();
-        if (op == TK_STAR) v = v * r;
-        else if (op == TK_DIVIDE) v = r ? v / r : 0;
-        else v = r ? v % r : 0;
+        r = cv_unary();
+        if (ce_failed)
+            break;
+        if (op == TK_STAR)
+        {
+            int sz, uns;
+            cv_common(v, r, &sz, &uns);
+            if (uns) v = cv_mk(cv_unsigned(cv_convert(v, sz, 1)) * cv_unsigned(cv_convert(r, sz, 1)), sz, 1);
+            else v = cv_mk((unsigned long long)(cv_signed(cv_convert(v, sz, 0)) * cv_signed(cv_convert(r, sz, 0))), sz, 0);
+        }
+        else
+        {
+            int sz, uns;
+            cv_common(v, r, &sz, &uns);
+            if (uns)
+            {
+                unsigned long long a = cv_unsigned(cv_convert(v, sz, 1));
+                unsigned long long b = cv_unsigned(cv_convert(r, sz, 1));
+                v = cv_mk(b ? (op == TK_DIVIDE ? a / b : a % b) : 0, sz, 1);
+            }
+            else
+            {
+                long long a = cv_signed(cv_convert(v, sz, 0));
+                long long b = cv_signed(cv_convert(r, sz, 0));
+                v = cv_mk(b ? (unsigned long long)(op == TK_DIVIDE ? a / b : a % b) : 0, sz, 0);
+            }
+        }
     }
     return v;
 }
 
-static long long ce_add(void)
+static CV cv_add(void)
 {
-    long long v = ce_mul();
+    CV v = cv_mul();
     while (!ce_failed && (token == TK_PLUS || token == TK_MINUS))
     {
-        int op = token; long long r;
+        int op = token;
+        CV r;
         get_token();
-        r = ce_mul();
-        v = (op == TK_PLUS) ? v + r : v - r;
+        r = cv_mul();
+        if (ce_failed)
+            break;
+        if (v.ptr && r.ptr)
+        {
+            long long d = (long long)v.v - (long long)r.v;
+            if (op == TK_MINUS && v.ptr_sz)
+                d /= v.ptr_sz;
+            v = cv_mk((unsigned long long)d, 8, 0);
+        }
+        else if (v.ptr)
+        {
+            long long n = cv_signed(r);
+            v = cv_ptr(op == TK_PLUS ? (unsigned long long)((long long)v.v + n * v.ptr_sz)
+                                     : (unsigned long long)((long long)v.v - n * v.ptr_sz), v.ptr_sz);
+        }
+        else if (r.ptr && op == TK_PLUS)
+        {
+            long long n = cv_signed(v);
+            v = cv_ptr((unsigned long long)((long long)r.v + n * r.ptr_sz), r.ptr_sz);
+        }
+        else
+        {
+            int sz, uns;
+            cv_common(v, r, &sz, &uns);
+            if (op == TK_PLUS)
+                v = cv_mk(cv_unsigned(cv_convert(v, sz, 1)) + cv_unsigned(cv_convert(r, sz, 1)), sz, uns);
+            else
+                v = cv_mk(cv_unsigned(cv_convert(v, sz, 1)) - cv_unsigned(cv_convert(r, sz, 1)), sz, uns);
+        }
     }
     return v;
 }
 
-static long long ce_shift(void)
+static CV cv_shift(void)
 {
-    long long v = ce_add();
+    CV v = cv_add();
     while (!ce_failed && (token == TK_SHL || token == TK_SHR))
     {
-        int op = token; long long r;
+        int op = token;
+        CV r;
+        int sz, uns;
+        unsigned long long sh;
         get_token();
-        r = ce_add();
-        v = (op == TK_SHL) ? (v << r) : (v >> r);
+        r = cv_add();
+        if (ce_failed)
+            break;
+        if (v.sz < 4 && !v.ptr)
+            v = cv_convert(v, 4, v.uns);
+        sz = v.ptr ? 8 : v.sz;
+        uns = v.ptr || v.uns;
+        sh = cv_unsigned(r) & (unsigned)(sz * 8 - 1);
+        if (op == TK_SHL)
+            v = cv_mk(cv_unsigned(v) << sh, sz, uns);
+        else if (uns)
+            v = cv_mk(cv_unsigned(v) >> sh, sz, 1);
+        else
+            v = cv_mk((unsigned long long)(cv_signed(v) >> sh), sz, 0);
     }
     return v;
 }
 
-static long long ce_rel(void)
+static CV cv_rel(void)
 {
-    long long v = ce_shift();
+    CV v = cv_shift();
     while (!ce_failed && (token == TK_LT || token == TK_GT || token == TK_LEQ || token == TK_GEQ))
     {
-        int op = token; long long r;
+        int op = token;
+        CV r;
+        int res, sz, uns;
         get_token();
-        r = ce_shift();
-        if (op == TK_LT) v = v < r;
-        else if (op == TK_GT) v = v > r;
-        else if (op == TK_LEQ) v = v <= r;
-        else v = v >= r;
+        r = cv_shift();
+        if (ce_failed)
+            break;
+        cv_common(v, r, &sz, &uns);
+        if (uns)
+        {
+            unsigned long long a = cv_unsigned(cv_convert(v, sz, 1));
+            unsigned long long b = cv_unsigned(cv_convert(r, sz, 1));
+            res = op == TK_LT ? a < b : op == TK_GT ? a > b : op == TK_LEQ ? a <= b : a >= b;
+        }
+        else
+        {
+            long long a = cv_signed(cv_convert(v, sz, 0));
+            long long b = cv_signed(cv_convert(r, sz, 0));
+            res = op == TK_LT ? a < b : op == TK_GT ? a > b : op == TK_LEQ ? a <= b : a >= b;
+        }
+        v = cv_mk(res ? 1 : 0, 4, 0);
     }
     return v;
 }
 
-static long long ce_eq(void)
+static CV cv_eq(void)
 {
-    long long v = ce_rel();
+    CV v = cv_rel();
     while (!ce_failed && (token == TK_EQ || token == TK_NEQ))
     {
-        int op = token; long long r;
+        int op = token;
+        CV r;
+        int eq, sz, uns;
         get_token();
-        r = ce_rel();
-        v = (op == TK_EQ) ? (v == r) : (v != r);
+        r = cv_rel();
+        if (ce_failed)
+            break;
+        cv_common(v, r, &sz, &uns);
+        if (uns)
+            eq = cv_unsigned(cv_convert(v, sz, 1)) == cv_unsigned(cv_convert(r, sz, 1));
+        else
+            eq = cv_signed(cv_convert(v, sz, 0)) == cv_signed(cv_convert(r, sz, 0));
+        v = cv_mk((op == TK_EQ) == (eq != 0) ? 1 : 0, 4, 0);
     }
     return v;
 }
 
-static long long ce_bitand(void)
+static CV cv_bitand(void)
 {
-    long long v = ce_eq();
+    CV v = cv_eq();
     while (!ce_failed && token == TK_AND)
     {
+        CV r;
+        int sz, uns;
         get_token();
-        v = v & ce_eq();
+        r = cv_eq();
+        cv_common(v, r, &sz, &uns);
+        v = cv_mk(cv_unsigned(cv_convert(v, sz, 1)) & cv_unsigned(cv_convert(r, sz, 1)), sz, uns);
     }
     return v;
 }
 
-static long long ce_bitxor(void)
+static CV cv_bitxor(void)
 {
-    long long v = ce_bitand();
+    CV v = cv_bitand();
     while (!ce_failed && token == TK_XOR)
     {
+        CV r;
+        int sz, uns;
         get_token();
-        v = v ^ ce_bitand();
+        r = cv_bitand();
+        cv_common(v, r, &sz, &uns);
+        v = cv_mk(cv_unsigned(cv_convert(v, sz, 1)) ^ cv_unsigned(cv_convert(r, sz, 1)), sz, uns);
     }
     return v;
 }
 
-static long long ce_bitor(void)
+static CV cv_bitor(void)
 {
-    long long v = ce_bitxor();
+    CV v = cv_bitxor();
     while (!ce_failed && token == TK_OR)
     {
+        CV r;
+        int sz, uns;
         get_token();
-        v = v | ce_bitxor();
+        r = cv_bitxor();
+        cv_common(v, r, &sz, &uns);
+        v = cv_mk(cv_unsigned(cv_convert(v, sz, 1)) | cv_unsigned(cv_convert(r, sz, 1)), sz, uns);
+    }
+    return v;
+}
+
+static CV cv_conditional(int comma_ok)
+{
+    CV v = cv_bitor();
+    while (!ce_failed && (token == TK_AND_AND || token == TK_OR_OR))
+    {
+        int op = token;
+        CV r;
+        int a, b, res;
+        get_token();
+        r = cv_bitor();
+        if (ce_failed)
+            break;
+        a = cv_truth(v);
+        b = cv_truth(r);
+        res = op == TK_AND_AND ? (a && b) : (a || b);
+        v = cv_mk(res ? 1 : 0, 4, 0);
+    }
+    if (!ce_failed && token == TK_QUESTION)
+    {
+        CV a, b;
+        int cond = cv_truth(v);
+        get_token();
+        a = cv_conditional(1);
+        if (token != TK_COLON) { ce_failed = 1; return cv_mk(0, 4, 0); }
+        get_token();
+        b = cv_conditional(0);
+        if (a.ptr || b.ptr)
+        {
+            CV p = a.ptr ? a : b;
+            CV other = a.ptr ? b : a;
+            if (!other.ptr && other.v == 0)
+                v = cond ? (a.ptr ? a : cv_ptr(0, p.ptr_sz))
+                         : (b.ptr ? b : cv_ptr(0, p.ptr_sz));
+            else
+                v = cond ? a : b;
+        }
+        else
+        {
+            int sz, uns;
+            cv_common(a, b, &sz, &uns);
+            v = cond ? cv_convert(a, sz, uns) : cv_convert(b, sz, uns);
+        }
+    }
+    if (!ce_failed && comma_ok)
+    {
+        while (token == TK_COMMA)
+        {
+            get_token();
+            v = cv_conditional(0);
+        }
     }
     return v;
 }
 
 static long long ce_expression(void)
 {
-    long long v;
+    CV v;
     ce_failed = 0;
-    v = ce_bitor();
-    while (!ce_failed && (token == TK_AND_AND || token == TK_OR_OR))
+    v = cv_conditional(0);
+    if (ce_failed)
+        return 0;
+    if (v.ptr)
+        return (long long)v.v;
+    return v.uns ? (long long)cv_unsigned(v) : cv_signed(v);
+}
+
+/* Compile-time floating constant expression evaluator used for scalar global
+ * initializers.  It supports the C operator subset needed by constant
+ * arithmetic expressions (including casts, conditional and comma inside
+ * parentheses) and returns the raw bit pattern for the target type. */
+typedef struct { int flt; long double f; long long i; } CfVal;
+
+static CfVal cf_int(long long v)
+{
+    CfVal r;
+    r.flt = 0;
+    r.f = (long double)v;
+    r.i = v;
+    return r;
+}
+
+static CfVal cf_flt(long double v)
+{
+    CfVal r;
+    r.flt = 1;
+    r.f = v;
+    r.i = 0;
+    return r;
+}
+
+static long double cf_as_flt(CfVal a)
+{
+    return a.flt ? a.f : (long double)a.i;
+}
+
+static long long cf_as_int(CfVal a)
+{
+    return a.flt ? (long long)a.f : a.i;
+}
+
+static CfVal cf_convert_cast(Type *ct, CfVal v)
+{
+    int bt = ct->t & T_BTYPE;
+    int sz, al, uns;
+    if (bt == T_FLOAT || bt == T_DOUBLE || bt == T_LDOUBLE)
     {
-        int op = token; long long r;
-        get_token();
-        r = ce_bitor();
-        v = (op == TK_AND_AND) ? (v && r) : (v || r);
+        if (bt == T_FLOAT)
+            return cf_flt((long double)(float)cf_as_flt(v));
+        if (bt == T_DOUBLE)
+            return cf_flt((long double)(double)cf_as_flt(v));
+        return cf_flt(cf_as_flt(v));
     }
-    if (!ce_failed && token == TK_QUESTION)
+    if (ct->t & T_ARRAY || bt == T_PTR || bt == T_FUNC)
+        return cf_int(cf_as_int(v));
     {
-        long long a, b;
+        long long x = cf_as_int(v);
+        sz = type_size(ct, &al);
+        uns = (ct->t & T_QUNSIGNED) != 0;
+        if (bt == T_CHAR && (ct->t & T_QBOOL))
+            return cf_int(x != 0);
+        if (sz == 1)
+            x = uns ? (unsigned char)x : (signed char)x;
+        else if (sz == 2)
+            x = uns ? (unsigned short)x : (short)x;
+        else if (sz == 4)
+            x = uns ? (unsigned int)x : (int)x;
+        return cf_int(x);
+    }
+}
+
+static CfVal cf_expression(int comma_ok);
+static int cf_failed;
+
+static CfVal cf_primary(void)
+{
+    CfVal v = cf_int(0);
+    if (cf_failed)
+        return v;
+    if (token == TK_CINT)
+    {
+        v = cf_int(tkvalue64);
         get_token();
-        a = ce_expression();
-        if (token != TK_COLON) { ce_failed = 1; return v; }
+        return v;
+    }
+    if (token == TK_CCHAR)
+    {
+        v = cf_int(tkvalue);
         get_token();
-        b = ce_expression();
-        v = v ? a : b;
+        return v;
+    }
+    if (token == TK_CFLOAT)
+    {
+        if (tkfloat_kind == 1)
+        {
+            unsigned int fb = (unsigned int)tkvalue64;
+            float f;
+            memcpy(&f, &fb, sizeof(f));
+            v = cf_flt((long double)f);
+        }
+        else
+        {
+            unsigned long long db = (unsigned long long)tkvalue64;
+            double d;
+            memcpy(&d, &db, sizeof(d));
+            v = cf_flt((long double)d);
+        }
+        get_token();
+        return v;
+    }
+    if (token == TK_OPENPA)
+    {
+        get_token();
+        v = cf_expression(1);
+        if (token != TK_CLOSEPA)
+        {
+            cf_failed = 1;
+            return cf_int(0);
+        }
+        get_token();
+        return v;
+    }
+    cf_failed = 1;
+    return cf_int(0);
+}
+
+static CfVal cf_unary(void)
+{
+    if (cf_failed)
+        return cf_int(0);
+    if (token == TK_PLUS)
+    {
+        CfVal v;
+        get_token();
+        v = cf_unary();
+        if (!v.flt)
+            v = cf_int(v.i);
+        return v;
+    }
+    if (token == TK_MINUS)
+    {
+        CfVal v;
+        get_token();
+        v = cf_unary();
+        return v.flt ? cf_flt(-v.f) : cf_int(-v.i);
+    }
+    if (token == TK_TILDE)
+    {
+        long long x;
+        get_token();
+        x = cf_as_int(cf_unary());
+        return cf_int(~x);
+    }
+    if (token == TK_NOT)
+    {
+        CfVal v;
+        get_token();
+        v = cf_unary();
+        return cf_int(v.flt ? (v.f == 0) : (v.i == 0));
+    }
+    if (token == TK_OPENPA)
+    {
+        CfVal v;
+        get_token();
+        if (is_type_specifier(token) || token == KW_TYPEDEF)
+        {
+            Type ct;
+            if (!type_specifier(&ct))
+            {
+                cf_failed = 1;
+                return cf_int(0);
+            }
+            if (token != TK_CLOSEPA)
+                abstract_declarator(&ct);
+            if (token != TK_CLOSEPA)
+            {
+                cf_failed = 1;
+                return cf_int(0);
+            }
+            get_token();
+            v = cf_unary();
+            return cf_convert_cast(&ct, v);
+        }
+        v = cf_expression(1);
+        if (token != TK_CLOSEPA)
+        {
+            cf_failed = 1;
+            return cf_int(0);
+        }
+        get_token();
+        return v;
+    }
+    return cf_primary();
+}
+
+static CfVal cf_mul(void)
+{
+    CfVal v = cf_unary();
+    while (!cf_failed && (token == TK_STAR || token == TK_DIVIDE || token == TK_MOD))
+    {
+        int op = token;
+        CfVal r;
+        get_token();
+        r = cf_unary();
+        if (cf_failed)
+            break;
+        if (op == TK_MOD)
+        {
+            long long a = cf_as_int(v), b = cf_as_int(r);
+            v = cf_int(b ? a % b : 0);
+        }
+        else if (v.flt || r.flt)
+        {
+            long double a = cf_as_flt(v), b = cf_as_flt(r);
+            if (op == TK_STAR)
+                v = cf_flt(a * b);
+            else if (b != 0)
+                v = cf_flt(a / b);
+            else
+                cf_failed = 1;
+        }
+        else if (op == TK_STAR)
+            v = cf_int(v.i * r.i);
+        else if (r.i)
+            v = cf_int(v.i / r.i);
+        else
+            v = cf_int(0);
     }
     return v;
+}
+
+static CfVal cf_add(void)
+{
+    CfVal v = cf_mul();
+    while (!cf_failed && (token == TK_PLUS || token == TK_MINUS))
+    {
+        int op = token;
+        CfVal r;
+        get_token();
+        r = cf_mul();
+        if (cf_failed)
+            break;
+        if (v.flt || r.flt)
+        {
+            long double a = cf_as_flt(v), b = cf_as_flt(r);
+            v = cf_flt(op == TK_PLUS ? a + b : a - b);
+        }
+        else
+            v = cf_int(op == TK_PLUS ? v.i + r.i : v.i - r.i);
+    }
+    return v;
+}
+
+static CfVal cf_shift(void)
+{
+    CfVal v = cf_add();
+    while (!cf_failed && (token == TK_SHL || token == TK_SHR))
+    {
+        int op = token;
+        long long a, b;
+        get_token();
+        b = cf_as_int(cf_add());
+        a = cf_as_int(v);
+        v = cf_int(op == TK_SHL ? (long long)((unsigned long long)a << (b & 63))
+                                : (a >> (b & 63)));
+    }
+    return v;
+}
+
+static CfVal cf_rel(void)
+{
+    CfVal v = cf_shift();
+    while (!cf_failed && (token == TK_LT || token == TK_GT || token == TK_LEQ || token == TK_GEQ))
+    {
+        int op = token;
+        CfVal r;
+        int res;
+        get_token();
+        r = cf_shift();
+        if (cf_failed)
+            break;
+        if (v.flt || r.flt)
+        {
+            long double a = cf_as_flt(v), b = cf_as_flt(r);
+            res = op == TK_LT ? a < b : op == TK_GT ? a > b : op == TK_LEQ ? a <= b : a >= b;
+        }
+        else
+        {
+            long long a = v.i, b = r.i;
+            res = op == TK_LT ? a < b : op == TK_GT ? a > b : op == TK_LEQ ? a <= b : a >= b;
+        }
+        v = cf_int(res);
+    }
+    return v;
+}
+
+static CfVal cf_eq(void)
+{
+    CfVal v = cf_rel();
+    while (!cf_failed && (token == TK_EQ || token == TK_NEQ))
+    {
+        int op = token;
+        CfVal r;
+        int eq;
+        get_token();
+        r = cf_rel();
+        if (cf_failed)
+            break;
+        if (v.flt || r.flt)
+            eq = cf_as_flt(v) == cf_as_flt(r);
+        else
+            eq = v.i == r.i;
+        v = cf_int(op == TK_EQ ? eq : !eq);
+    }
+    return v;
+}
+
+static CfVal cf_bitand(void)
+{
+    CfVal v = cf_eq();
+    while (!cf_failed && token == TK_AND)
+    {
+        get_token();
+        v = cf_int(cf_as_int(v) & cf_as_int(cf_eq()));
+    }
+    return v;
+}
+
+static CfVal cf_bitxor(void)
+{
+    CfVal v = cf_bitand();
+    while (!cf_failed && token == TK_XOR)
+    {
+        get_token();
+        v = cf_int(cf_as_int(v) ^ cf_as_int(cf_bitand()));
+    }
+    return v;
+}
+
+static CfVal cf_bitor(void)
+{
+    CfVal v = cf_bitxor();
+    while (!cf_failed && token == TK_OR)
+    {
+        get_token();
+        v = cf_int(cf_as_int(v) | cf_as_int(cf_bitxor()));
+    }
+    return v;
+}
+
+static CfVal cf_conditional(int comma_ok)
+{
+    CfVal v = cf_bitor();
+    while (!cf_failed && (token == TK_AND_AND || token == TK_OR_OR))
+    {
+        int op = token;
+        CfVal r;
+        int a, b, res;
+        get_token();
+        r = cf_bitor();
+        if (cf_failed)
+            break;
+        a = v.flt ? (v.f != 0) : (v.i != 0);
+        b = r.flt ? (r.f != 0) : (r.i != 0);
+        res = op == TK_AND_AND ? (a && b) : (a || b);
+        v = cf_int(res);
+    }
+    if (!cf_failed && token == TK_QUESTION)
+    {
+        CfVal a, b;
+        int cond = v.flt ? (v.f != 0) : (v.i != 0);
+        get_token();
+        a = cf_conditional(1);
+        if (token != TK_COLON)
+        {
+            cf_failed = 1;
+            return cf_int(0);
+        }
+        get_token();
+        b = cf_conditional(0);
+        if (a.flt || b.flt)
+            v = cf_flt(cond ? cf_as_flt(a) : cf_as_flt(b));
+        else
+            v = cf_int(cond ? a.i : b.i);
+    }
+    if (!cf_failed && comma_ok)
+    {
+        while (token == TK_COMMA)
+        {
+            get_token();
+            v = cf_conditional(0);
+        }
+    }
+    return v;
+}
+
+static CfVal cf_expression(int comma_ok)
+{
+    return cf_conditional(comma_ok);
+}
+
+static int try_cf_const_expr(Type *target, long long *out)
+{
+    CfVal v;
+    int bt = target->t & T_BTYPE;
+    tok_capture_begin();
+    cf_failed = 0;
+    v = cf_expression(0);
+    if (!cf_failed &&
+        (token == TK_SEMICOLON || token == TK_COMMA || token == TK_END ||
+         token == TK_CLOSEBR || token == TK_CLOSEPA || token == TK_COLON))
+    {
+        tok_capture_stop();
+        if (bt == T_FLOAT)
+        {
+            float f = (float)cf_as_flt(v);
+            unsigned int bits = 0;
+            memcpy(&bits, &f, sizeof(f));
+            *out = (long long)bits;
+        }
+        else if (bt == T_DOUBLE || bt == T_LDOUBLE)
+        {
+            double d = (double)cf_as_flt(v);
+            unsigned long long bits = 0;
+            memcpy(&bits, &d, sizeof(d));
+            *out = (long long)bits;
+        }
+        else if (target->t & T_QBOOL)
+        {
+            *out = v.flt ? (v.f != 0) : (v.i != 0);
+        }
+        else
+        {
+            *out = cf_as_int(v);
+        }
+        return 1;
+    }
+    tok_capture_rewind();
+    return 0;
 }
 
 static int try_const_expr(long long *out)
