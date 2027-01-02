@@ -646,11 +646,29 @@ static const char *builtin_header(const char *name){
         "int islower(int c);\nint isupper(int c);\nint isprint(int c);\nint iscntrl(int c);\n"
         "int ispunct(int c);\nint isxdigit(int c);\nint tolower(int c);\nint toupper(int c);\n";
     if(!strcmp(name,"math.h")) return
+        "#define M_PI 3.14159265358979323846\n#define M_E 2.7182818284590452354\n"
+        "#define HUGE_VAL (1.7976931348623157e+308 * 2.0)\n"
         "int abs(int x);\ndouble fabs(double x);\ndouble sin(double x);\ndouble cos(double x);\n"
         "double tan(double x);\ndouble asin(double x);\ndouble acos(double x);\ndouble atan(double x);\n"
         "double atan2(double y, double x);\ndouble sqrt(double x);\ndouble pow(double x, double y);\n"
         "double exp(double x);\ndouble log(double x);\ndouble log10(double x);\ndouble floor(double x);\n"
-        "double ceil(double x);\ndouble fmod(double x, double y);\n";
+        "double ceil(double x);\ndouble fmod(double x, double y);\n"
+        "double sinh(double x);\ndouble cosh(double x);\ndouble tanh(double x);\n"
+        "double round(double x);\ndouble trunc(double x);\ndouble rint(double x);\n"
+        "double nearbyint(double x);\ndouble erf(double x);\ndouble erfc(double x);\n"
+        "double lgamma(double x);\ndouble tgamma(double x);\ndouble log2(double x);\n"
+        "double exp2(double x);\ndouble expm1(double x);\ndouble log1p(double x);\n"
+        "double cbrt(double x);\ndouble hypot(double x, double y);\n"
+        "double ldexp(double x, int e);\ndouble frexp(double x, int *e);\n"
+        "double modf(double x, double *i);\ndouble copysign(double x, double y);\n"
+        "double fma(double x, double y, double z);\ndouble fmax(double x, double y);\n"
+        "double fmin(double x, double y);\ndouble fdim(double x, double y);\n"
+        "double nextafter(double x, double y);\n"
+        "long lround(double x);\nlong long llround(double x);\n"
+        "float fabsf(float x);\nfloat sqrtf(float x);\nfloat sinf(float x);\nfloat cosf(float x);\n"
+        "float tanf(float x);\nfloat expf(float x);\nfloat logf(float x);\nfloat powf(float x, float y);\n"
+        "float floorf(float x);\nfloat ceilf(float x);\nfloat roundf(float x);\n"
+        "int isnan(double x);\nint isinf(double x);\nint isfinite(double x);\n";
     if(!strcmp(name,"float.h")) return
         "#define FLT_RADIX 2\n#define FLT_MANT_DIG 24\n#define DBL_MANT_DIG 53\n#define DBL_DIG 15\n#define FLT_DIG 6\n"
         "#define FLT_MIN_EXP (-125)\n#define FLT_MAX_EXP 128\n#define DBL_MIN_EXP (-1021)\n#define DBL_MAX_EXP 1024\n"

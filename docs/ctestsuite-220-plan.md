@@ -34,7 +34,8 @@
 - 当前剩余失败分类：无（c-testsuite `tests/single-exec` 220/220）。
 - M6 预处理器与标准头补充（跨物理行函数宏调用、`#` 字符串化保留原始 token 空白、`stdatomic.h` 原子 load/store/compare-exchange 与 fence）：c-testsuite 保持 `220/220`；`tests/scc_suite` 33→35；TinyCC tests2 85→87（136_atomic_gcc_style、151_atomic_header 通过）；wacc 101/101；多套件合计 `439/504→443/506`。
 - 多测试集覆盖轮（GNU 空初始化器推断零长度数组、灵活数组成员尺寸与初始化、TinyCC `diff -Nbu` 输出比较对齐）：c-testsuite 保持 `220/220`；`tests/scc_suite` 35→36；TinyCC tests2 87→92（35_sizeof、38_multiple_array_index、71_macro_empty_arg、76_dollars_in_identifiers、80_flexarray 通过）；wacc 101/101；多套件合计 `443/506→449/507`。
-- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 46/50 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
+- M6 标准头补充（内置 `math.h` 补齐 C99 双精度数学函数声明与常量）：c-testsuite 保持 `220/220`；`tests/scc_suite` 36→37；TinyCC tests2 92→93（`24_math_library.c` 通过）；wacc 101/101；多套件合计 `449/507→451/508`。
+- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 47/51 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
 
 ## 里程碑
 
@@ -45,6 +46,7 @@
 - [x] `#if/#ifdef/#ifndef/#elif/#else/#endif`、`defined`、常量表达式与 `#error/#line/#pragma`。
 - [x] 预定义宏 `__LINE__`/`__FILE__` 等。
 - [x] 最小标准头补齐固定宽度整数类型、`setjmp`/`pthread`/`semaphore` ABI 尺寸、`float.h`/`limits.h`/`errno.h`/`signal.h` 与 `sys/mman.h` 等声明（Linux ELF/TinyCC 头文件用例）。
+- [x] `math.h` 补齐 C99 双精度/单精度数学函数与 `lround`/`llround`、`M_PI`/`M_E`/`HUGE_VAL` 声明，修复隐式 `int` 返回导致的 `sinh`/`cosh`/`tanh`/`round` 结果错误。
 - [x] 预处理 token 级重扫：函数宏展开结果可与后续 `(` 跨边界再次展开（`CAT(A,B)(x)` 类），`##` 空参数/占位符 pasting 不再与后续 token 粘连；`#include` 头文件名不再被 token 空格拆开。
 - [x] 命名可变参数宏（`#define M(first, rest...)`）将 `rest` 正确绑定为全部可变实参，不再误占固定形参槽；内置剥离 GNU `__attribute__((...))` 以兼容属性语法（00210）。
 - [x] 函数宏调用可跨物理行收集实参并保持逻辑行号；`#` 字符串化按预处理 token 记录的首部空白还原原始间距（`!success`、`foo(1, 2)` 不插入多余空格）；`stdatomic.h` 提供 `_Atomic` 别名、fence 入口及 `__atomic_load_n`/`__atomic_store_n`/`__atomic_compare_exchange_n` 宏。

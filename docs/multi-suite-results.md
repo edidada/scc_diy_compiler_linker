@@ -10,21 +10,28 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，多测试集聚合初始化器、TinyCC diff 对齐轮后）：
+当前基线（macos 分支，M6 标准头 math.h 补齐轮后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 36 | 36 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 37 | 37 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 92 | 33 | 10 | 15 | 3 |
+| `tinycc/tests/tests2` | 150 | 93 | 33 | 10 | 14 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| **合计** | **507** | **449** | **33** | **10** | **15** | **3** |
+| **合计** | **508** | **451** | **33** | **10** | **14** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
-- tinycc/tests2：输出不匹配（15，剩余为 `cleanup`/构造器/backtrace/VLA 重用/数学库/位域提升等真实差异）、缺少类型区分符（10：`inline`/`_Alignas`/`_Atomic`/`typeof`/`__thread` 等 C11/GNU 声明）、链接失败（10，其中 7 项为缺 `main` 的负向/驱动类用例）、缺少标识符或常量（4）、未声明 `'n'`（2，VLA 参数作用域/类型）、`asm`/`__asm__` 未声明（3）、类型尺寸未知（2）、其他（7，含 `__FUNCTION__`、switch/label、别名、复合字面量、静态断言等）。
+- tinycc/tests2：输出不匹配（14，剩余为 `cleanup`/构造器/backtrace/VLA 重用/位域提升等真实差异）、缺少类型区分符（10：`inline`/`_Alignas`/`_Atomic`/`typeof`/`__thread` 等 C11/GNU 声明）、链接失败（10，其中 7 项为缺 `main` 的负向/驱动类用例）、缺少标识符或常量（4）、未声明 `'n'`（2，VLA 参数作用域/类型）、`asm`/`__asm__` 未声明（3）、类型尺寸未知（2）、其他（7，含 `__FUNCTION__`、switch/label、别名、复合字面量、静态断言等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
+
+本轮修复（M6 标准头：补齐 math.h 双精度数学函数声明）：
+
+- 补齐内置 `math.h` 的 C99 数学函数原型：增加 `sinh`/`cosh`/`tanh`、`round`/`trunc`/`rint`/`nearbyint`、`log2`/`exp2`/`expm1`/`log1p`、`cbrt`/`hypot`、`ldexp`/`frexp`/`modf`/`copysign`、`fma`/`fmax`/`fmin`/`fdim`/`nextafter`、`erf`/`erfc`/`lgamma`/`tgamma`、`lround`/`llround`、常用 `float` 版本及 `isnan`/`isinf`/`isfinite`，并补充 `M_PI`/`M_E`/`HUGE_VAL`。
+- 修复未声明数学函数被当作隐式 `int` 返回的问题：TinyCC `24_math_library.c` 中 `sinh`/`cosh`/`tanh`/`round` 的结果此前通过整数寄存器返回并被当作 `int`，输出为 `0.000000`；补齐原型后按 `double` 经 xmm0 返回并与期望输出一致。
+- 新增回归 `tests/scc_suite/advanced/23_standard_math_headers.c`，检查 `math.h` 双精度/长整型返回类型、函数指针类型匹配以及 `round`/`sinh`/`cosh`/`tanh`/`trunc` 的运行结果；PE 分支保持无 math 符号重定位的编译/链接冒烟。
+- 影响：c-testsuite 保持 220/220；`tests/scc_suite` 36→37；TinyCC tests2 92→93（`24_math_library.c` 通过）；wacc 101/101；多套件合计 449/507→451/508；PE `run_scc_suite.sh` 46/50→47/51（4 项既有 PE 限制不变）。
 
 本轮修复（多测试集覆盖：空/灵活数组初始化器与 TinyCC 输出比较对齐）：
 
