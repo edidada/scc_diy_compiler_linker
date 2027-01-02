@@ -49,6 +49,8 @@
 - M8 条件运算符补充（GNU 省略中间操作数的 `a ?: b`，条件值保存到临时槽仅求值一次，复用条件类型参与真/假分支类型合并）后：c-testsuite 保持 `220/220`；`tests/scc_suite` `50→51`；TinyCC tests2 保持 `101/150`；wacc `101/101`；chibicc `19→20/41`（`arith.c` 通过）；多套件合计 `491/562→493/563`；PE `run_scc_suite.sh` `60/64→61/65`（4 项既有 PE 限制不变）。
 - M7/M8 声明说明符与类型内建补充（`inline`/`_Noreturn`/`_Thread_local`/`auto`/`register`/`_Atomic`/`_Alignof`/`_Alignas` 语法、C89 隐式 `int`、GNU `(...)` 原型、`__builtin_offsetof`、`__builtin_types_compatible_p`）后：c-testsuite 保持 `220/220`；`tests/scc_suite` 47→48；chibicc `11→17/41`（`builtin.c`、`compat.c`、`const.c`、`extern.c`、`offsetof.c`、`typedef.c` 通过）；TinyCC tests2 保持 100/150，wacc 101/101，多套件合计 `479/559→486/560`；PE `run_scc_suite.sh` 57/61→58/62（4 项既有 PE 限制不变）。
 
+- M7/M8 类型系统与未求值上下文补充（`_Bool` 独立关键字类型与整数/浮点 0/1 归一化、强制转换/赋值/参数/返回值/全局局部初始化；`sizeof`/`_Alignof`/`typeof` 操作数解析后回滚机器码与重定位不产生副作用）后：c-testsuite 保持 `220/220`；`tests/scc_suite` `54→56`；TinyCC tests2 保持 `101/150`；wacc `101/101`；chibicc `21→23/41`（`cast.c`、`decl.c` 通过，运行失败 `11→9`）；多套件合计 `497/566→501/568`；PE `run_scc_suite.sh` `64/68→66/70`（4 项既有 PE 限制不变）。
+
 ## 里程碑
 
 ### M6 预处理器与标准头

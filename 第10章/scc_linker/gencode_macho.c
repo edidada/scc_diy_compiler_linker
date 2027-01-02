@@ -512,7 +512,7 @@ static void emit_get_value_to_reg(Operand *opd, int reg);
 
 static int type_is_unsigned(const Type *t)
 {
-    return (t->t & T_QUNSIGNED) != 0;
+    return (t->t & (T_QUNSIGNED | T_QBOOL)) != 0;
 }
 
 static int is_aggregate_bt(int bt)
@@ -752,6 +752,18 @@ static void emit_ucomi(int is_single, int left, int right)
     emit_sse_rr(is_single ? 0 : 0x66, 0x2E, 0, left, right);
 }
 
+/* Normalize RAX to the C _Bool representation 0 or 1. */
+static void emit_bool_normalize_rax(void)
+{
+    emit_test_rr(R_AX);
+    emit_byte(0x0F);
+    emit_byte(0x95); /* setne al */
+    emit_modrm_reg(0, R_AX);
+    emit_byte(0x0F);
+    emit_byte(0xB6); /* movzx eax, al */
+    emit_modrm_reg(R_AX, R_AX);
+}
+
 /* Convert raw scalar bits in RAX from one C arithmetic type to another.
  * Floating values are represented as raw IEEE bits in the low 32/64 bits. */
 static void emit_convert_rax_bits(Type *from, Type *to)
@@ -761,6 +773,19 @@ static void emit_convert_rax_bits(Type *from, Type *to)
     int f_from = is_float_bt(fb);
     int f_to = is_float_bt(tb);
     int to_w = type_bytes(to);
+
+    if (to->t & T_QBOOL) {
+        if (f_from) {
+            /* -0.0 is false; every other bit pattern (including NaN) is true. */
+            emit_mov_imm64(R_CX, (fb == T_FLOAT) ? 0x7fffffffULL
+                                                : 0x7fffffffffffffffULL);
+            emit_byte(0x48);
+            emit_byte(0x21); /* and rax, rcx */
+            emit_modrm_reg(R_CX, R_AX);
+        }
+        emit_bool_normalize_rax();
+        return;
+    }
 
     if (f_from && f_to) {
         if (fb == tb)
@@ -1262,6 +1287,8 @@ void store0_1(void)
         emit_store_to_addr(R_10, R_AX, &lhs->type);
     } else {
         emit_get_value_to_reg(rhs, R_AX);
+        if (lhs->type.t & T_QBOOL)
+            emit_convert_rax_bits(&rhs->type, &lhs->type);
         emit_get_addr_to_reg(lhs, R_10);
         emit_store_to_addr(R_10, R_AX, &lhs->type);
     }
@@ -1687,7 +1714,23 @@ void init_variable(Type *type, Section *sec, int c, int v)
                 *(long long *)ptr = (long long)optop->value;
             }
         } else if (bt == T_CHAR) {
-            *(char *)ptr = (char)optop->value;
+            if (type->t & T_QBOOL) {
+                int sbt = optop->type.t & T_BTYPE;
+                long long cv = optop->value;
+                if (sbt == T_FLOAT || sbt == T_DOUBLE || sbt == T_LDOUBLE) {
+                    unsigned long long bits = (unsigned long long)cv;
+                    if (sbt == T_FLOAT)
+                        bits &= 0x7fffffffULL;
+                    else
+                        bits &= 0x7fffffffffffffffULL;
+                    cv = bits != 0;
+                } else {
+                    cv = cv != 0;
+                }
+                *(char *)ptr = (char)cv;
+            } else {
+                *(char *)ptr = (char)optop->value;
+            }
         } else if (bt == T_SHORT) {
             *(short *)ptr = (short)optop->value;
         } else if (bt == T_FLOAT) {

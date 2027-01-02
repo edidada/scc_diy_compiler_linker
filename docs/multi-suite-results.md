@@ -14,19 +14,27 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 54 | 54 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 56 | 56 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
 | `tinycc/tests/tests2` | 150 | 101 | 22 | 14 | 13 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| `chibicc/test` | 41 | 21 | 6 | 3 | 11 | 0 |
-| **合计** | **566** | **497** | **28** | **17** | **24** | **3** |
+| `chibicc/test` | 41 | 23 | 6 | 3 | 9 | 0 |
+| **合计** | **568** | **501** | **28** | **17** | **22** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
 - tinycc/tests2：输出不匹配（13，含 `102_alignas.c` 的 `_Alignas` 实际对齐语义、`cleanup`/构造器/backtrace/VLA 重用/浮点字面量等真实差异）、链接失败（14，含 `113_btdll.c` 缺 `tcc_backtrace`，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、缺少标识符或常量（4）、无效类型标识符（4，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、未声明 `'n'`（2，VLA 参数作用域/类型）、其余编译/类型错误若干（含 `size_t`、computed goto/label、复合字面量等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
-- chibicc/test：41 项通过 21 项（新增 `literal.c`）；编译失败 6（`asm`、`__va_area__`、全局常量初始化、`# 200` 行标记、typedef 名与标签同名等），链接失败 3（`alloca`、原子符号、common 重复定义），运行失败 11（`_Alignas` 对齐、属性、位域布局、`_Bool` 语义、`typeof`/类型提升差异、语句表达式 `sizeof` 副作用、VLA、可变参数、TLS 行为等）。
+- chibicc/test：41 项通过 23 项（本轮新增 `cast.c`、`decl.c`）；编译失败 6（`asm`、`__va_area__`、全局常量初始化、`# 200` 行标记、typedef 名与标签同名等），链接失败 3（`alloca`、原子符号、common 重复定义），运行失败 9（`_Alignas` 对齐、属性、位域布局、局部栈布局指针差、`typeof`/类型提升差异、VLA、可变参数、TLS 行为等）。
+
+本轮修复（M7/M8 类型系统与未求值上下文：`_Bool` 归一化、`sizeof`/`_Alignof`/`typeof` 操作数不求值）：
+
+- 在 `Type` 中引入独立 `T_QBOOL` 标志，词法/语法新增 `_Bool` 关键字并移除预处理器把 `_Bool` 映射为 `int` 的内置宏；`_Bool` 按 1 字节无符号布尔类型参与大小、兼容性与 `_Generic` 类型判断。
+- ELF/Mach-O 后端新增布尔归一化：转换（强制类型转换、赋值、实参/返回值、复合赋值）把任意整数及浮点值（含 `-0.0` 与 NaN）归一化为 0/1；全局与局部 `_Bool` 初始化同步规范化，修复 chibicc `cast.c` 的 `(_Bool)0.1` 与 `decl.c` 的 `_Bool x=2` 等断言。
+- 在语法层新增未求值上下文标记 `UnevalMark`：`sizeof(expr)`、`sizeof expr`、`_Alignof(expr)` 与 `typeof(expr)` 解析期间仍正常生成代码以确定操作数类型，随后恢复代码节位置 `ind`、截断新增重定位并恢复 `rsym`，确保操作数中的赋值、函数调用、三元/逻辑分支等副作用不产生运行时代码；修复 chibicc `variable.c` 中 `sizeof(x=2)` 改写局部变量的失败点。
+- 新增回归 `tests/scc_suite/advanced/40_sizeof_unevaluated.c`、`tests/scc_suite/advanced/41_bool_conversion.c`，覆盖未求值上下文副作用抑制、`_Bool` 转换/函数参数与返回值/全局与局部数组初始化；ELF 执行与 PE compile/link-only 均通过。
+- 影响：c-testsuite 保持 `220/220`；`tests/scc_suite` `54→56`；TinyCC tests2 保持 `101/150`；wacc 保持 `101/101`；chibicc `21→23/41`（`cast.c`、`decl.c` 通过，运行失败 `11→9`，`variable.c` 由 `sizeof` 副作用失败推进到局部栈布局指针差断言）；多套件合计 `497/566→501/568`；PE `run_scc_suite.sh` `64/68→66/70`（4 项既有 PE 限制不变）。
 
 本轮修复（M6 预定义标识符与 GNU 关键字别名：`__func__`/`__FUNCTION__`/`__PRETTY_FUNCTION__`、`__alignof__`）：
 

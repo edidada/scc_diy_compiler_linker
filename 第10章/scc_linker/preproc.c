@@ -1384,7 +1384,6 @@ FILE *preprocess_open(const char *fname){
     define_macro("__LONG_LONG_MAX__ 9223372036854775807LL", 1, "<builtin>");
     define_macro("__SCHAR_MAX__ 127", 1, "<builtin>");
     define_macro("__SHRT_MAX__ 32767", 1, "<builtin>");
-    define_macro("_Bool int", 1, "<builtin>");
     define_macro("__restrict restrict", 1, "<builtin>");
     define_macro("__restrict__ restrict", 1, "<builtin>");
     define_macro("__inline inline", 1, "<builtin>");

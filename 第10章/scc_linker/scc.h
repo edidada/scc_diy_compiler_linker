@@ -144,6 +144,7 @@ enum e_TokenCode
 	KW_ALIGNOF,		// _Alignof关键字
 	KW_ALIGNAS,		// _Alignas关键字
 	KW_ATOMIC,		// _Atomic关键字
+	KW_BOOL,		// _Bool关键字
 
 	/* 标识符 */
 	TK_IDENT
@@ -339,6 +340,7 @@ enum e_TypeCode
 	T_QSIGNED   = 0x1000,
 	T_QLONGLONG = 0x2000,
 	T_QVARIADIC = 0x4000,
+	T_QBOOL     = 0x8000,
 	T_QMASK     = 0x3f00,
 };
 

@@ -818,6 +818,7 @@ void init_lex()
 	{KW_ALIGNOF,	NULL,	"_Alignof",	NULL,	NULL},
 	{KW_ALIGNAS,	NULL,	"_Alignas",	NULL,	NULL},
 	{KW_ATOMIC,	NULL,	"_Atomic",	NULL,	NULL},
+	{KW_BOOL,	NULL,	"_Bool",	NULL,	NULL},
 	{0,				NULL,	NULL,	NULL,		NULL}
 	};
 

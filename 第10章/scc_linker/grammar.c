@@ -6,6 +6,29 @@ int syntax_level;
 static int global_init_depth;
 static void static_assert_declaration(void);
 
+/* 未求值上下文（sizeof/_Alignof/typeof 的操作数）会正常走表达式解析与
+ * 代码生成以确定类型，但其中产生的机器码和重定位必须丢弃。 */
+typedef struct UnevalMark {
+	int ind;
+	int rel_off;
+	int rsym;
+} UnevalMark;
+
+static void uneval_expr_begin(UnevalMark *m)
+{
+	m->ind = ind;
+	m->rel_off = sec_rel ? sec_rel->data_offset : 0;
+	m->rsym = rsym;
+}
+
+static void uneval_expr_end(const UnevalMark *m)
+{
+	ind = m->ind;
+	if (sec_rel)
+		sec_rel->data_offset = m->rel_off;
+	rsym = m->rsym;
+}
+
 /***********************************************************
  * 功能:	解析翻译单位
  *
@@ -1687,7 +1710,7 @@ static int token_starts_type_name(int t)
 	    t == KW_INLINE || t == KW_NORETURN || t == KW_THREAD_LOCAL ||
 	    t == KW_AUTO || t == KW_REGISTER || t == KW_ATOMIC ||
 	    t == KW_SIGNED || t == KW_UNSIGNED || t == KW_LONG ||
-	    t == KW_SHORT || t == KW_INT || t == KW_CHAR || t == KW_VOID ||
+	    t == KW_SHORT || t == KW_INT || t == KW_CHAR || t == KW_BOOL || t == KW_VOID ||
 	    t == KW_FLOAT || t == KW_DOUBLE || t == KW_STRUCT || t == KW_UNION ||
 	    t == KW_ENUM || t == KW_TYPEOF || t == KW_TYPEOF_ALT || t == KW_TYPEOF_ALT2)
 		return 1;
@@ -1713,9 +1736,12 @@ static void typeof_specifier(Type *out, int outer_qual)
 	}
 	else
 	{
+		UnevalMark mark;
+		uneval_expr_begin(&mark);
 		expression();
 		inner = optop->type;
 		operand_pop();
+		uneval_expr_end(&mark);
 		skip(TK_CLOSEPA);
 	}
 	while (token == KW_CONST || token == KW_VOLATILE || token == KW_RESTRICT)
@@ -1733,7 +1759,7 @@ static void typeof_specifier(Type *out, int outer_qual)
 int type_specifier(Type *type)
 {
 	int base = 0, saw = 0, is_long = 0;
-	int qual = 0, is_unsigned = 0, is_signed = 0;
+	int qual = 0, is_unsigned = 0, is_signed = 0, is_bool = 0;
 	Type type1;
 	type->ref = NULL;
 	for (;;)
@@ -1831,6 +1857,15 @@ int type_specifier(Type *type)
 			get_token();
 			continue;
 		}
+		if (token == KW_BOOL)
+		{
+			base = T_CHAR;
+			is_bool = 1;
+			saw = 1;
+			syntax_state = SNTX_SP;
+			get_token();
+			continue;
+		}
 		if (token == KW_VOID)
 		{
 			base = T_VOID;
@@ -1892,6 +1927,8 @@ int type_specifier(Type *type)
 		type->t = T_LONG | (is_long >= 2 ? T_QLONGLONG : 0);
 	else
 		type->t = base ? base : T_INT;
+	if (is_bool)
+		type->t |= T_QBOOL;
 	if (is_unsigned)
 		type->t |= T_QUNSIGNED;
 	else if (is_signed && (type->t & T_BTYPE) == T_CHAR)
@@ -2534,7 +2571,7 @@ static int decl_token_starts_type(int t)
 	    t == KW_INLINE || t == KW_NORETURN || t == KW_THREAD_LOCAL ||
 	    t == KW_AUTO || t == KW_REGISTER || t == KW_ATOMIC ||
 	    t == KW_SIGNED || t == KW_UNSIGNED || t == KW_LONG ||
-	    t == KW_INT || t == KW_SHORT || t == KW_CHAR || t == KW_VOID ||
+	    t == KW_INT || t == KW_SHORT || t == KW_CHAR || t == KW_BOOL || t == KW_VOID ||
 	    t == KW_FLOAT || t == KW_DOUBLE ||
 	    t == KW_STRUCT || t == KW_UNION || t == KW_ENUM || t == KW_TYPEOF || t == KW_TYPEOF_ALT || t == KW_TYPEOF_ALT2)
 		return 1;
@@ -3155,6 +3192,7 @@ int is_type_specifier(int v)
 	switch(v)
 	{
 	case KW_CHAR:		
+	case KW_BOOL:
 	case KW_SHORT: 
 	case KW_INT:		
 	case KW_VOID:		
@@ -4110,17 +4148,23 @@ void sizeof_expression()
 		}
 		else
 		{
+			UnevalMark mark;
+			uneval_expr_begin(&mark);
 			expression();
 			type = optop->type;
 			operand_pop();
+			uneval_expr_end(&mark);
 			skip(TK_CLOSEPA);
 		}
 	}
 	else
 	{
+		UnevalMark mark;
+		uneval_expr_begin(&mark);
 		unary_expression();
 		type = optop->type;
 		operand_pop();
+		uneval_expr_end(&mark);
 	}
 
 	size = type_size(&type, &align);
@@ -4153,17 +4197,23 @@ void alignof_expression()
 		}
 		else
 		{
+			UnevalMark mark;
+			uneval_expr_begin(&mark);
 			expression();
 			type = optop->type;
 			operand_pop();
+			uneval_expr_end(&mark);
 			skip(TK_CLOSEPA);
 		}
 	}
 	else
 	{
+		UnevalMark mark;
+		uneval_expr_begin(&mark);
 		unary_expression();
 		type = optop->type;
 		operand_pop();
+		uneval_expr_end(&mark);
 	}
 	size = type_size(&type, &align);
 	if (size < 0)
@@ -4292,6 +4342,8 @@ static int generic_type_equal(Type *a, Type *b)
 		return 0;
 	if ((a->t & T_QMASK) != (b->t & T_QMASK))
 		return 0;
+	if ((a->t & T_QBOOL) != (b->t & T_QBOOL))
+		return 0;
 	if (a->t & T_ARRAY)
 	{
 		if (!a->ref || !b->ref)
@@ -4320,7 +4372,7 @@ static int generic_type_equal(Type *a, Type *b)
 static int types_compatible_rec(Type *a, Type *b, int top)
 {
 	int qual = T_QCONST | T_QVOLATILE | T_QRESTRICT;
-	int signmask = T_QUNSIGNED | T_QSIGNED | T_QLONGLONG;
+	int signmask = T_QUNSIGNED | T_QSIGNED | T_QLONGLONG | T_QBOOL;
 	int ta, tb;
 
 	if (top)
