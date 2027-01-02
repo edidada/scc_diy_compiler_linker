@@ -10,23 +10,31 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，整型提升与条件运算符轮后）：
+当前基线（macos 分支，M6 宽字符与字符串拼接轮后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 49 | 49 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 50 | 50 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
 | `tinycc/tests/tests2` | 150 | 101 | 24 | 13 | 12 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| `chibicc/test` | 41 | 17 | 9 | 3 | 12 | 0 |
-| **合计** | **561** | **488** | **33** | **16** | **24** | **3** |
+| `chibicc/test` | 41 | 19 | 7 | 3 | 12 | 0 |
+| **合计** | **562** | **491** | **31** | **16** | **24** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
 - tinycc/tests2：输出不匹配（12，剩余为 `cleanup`/构造器/backtrace/VLA 重用/浮点字面量等真实差异）、链接失败（13，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、缺少标识符或常量（4）、无效类型标识符（4，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、未声明 `'n'`（2，VLA 参数作用域/类型）、其余编译/类型错误若干（含 `__FUNCTION__`、`size_t`、computed goto/label、复合字面量等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
-- chibicc/test：41 项通过 17 项（保持上一轮 `builtin.c`、`compat.c`、`const.c`、`extern.c`、`offsetof.c`、`typedef.c` 通过，条件运算符重构后 `usualconv.c` 保持通过）；编译失败 9（GNU `?:` 省略中间值、`asm`、`__va_area__`、复合字面量常量初始化、`# 200` 行标记等），链接失败 3（`alloca`、原子符号、common 重复定义），运行失败 12（`_Alignas` 对齐、属性、位域布局、`_Bool` 语义、`typeof`/类型提升差异、语句表达式 `sizeof` 副作用、VLA、可变参数、TLS 行为等）。
+- chibicc/test：41 项通过 19 项（新增 `string.c`、`unicode.c`）；编译失败 7（GNU `?:` 省略中间值、`asm`、`__va_area__`、复合字面量常量初始化、`# 200` 行标记等），链接失败 3（`alloca`、原子符号、common 重复定义），运行失败 12（`_Alignas` 对齐、属性、位域布局、`_Bool` 语义、`typeof`/类型提升差异、语句表达式 `sizeof` 副作用、VLA、可变参数、TLS 行为等）。
+
+本轮修复（M6 词法与预处理：宽字符/多编码字符串字面量与相邻字符串拼接）：
+
+- 词法层新增字符串编码状态 `tkstr_enc` 并纳入 token 快照：识别 `L`、`u`、`U`、`u8` 前缀的字符与字符串常量；`L`/`U` 以 4 字节小端码元、`u` 以 UTF-16 码元（含代理对）保存，`u8`/普通窄串保持 UTF-8/字节串，并在末尾附带零终止码元。宽字符常量按编码生成相应类型与值：`u'\xffff'` 为 `unsigned short`、`U'\xffffffff'` 为 `unsigned int`、`L'\xffffffff'` 为有符号 `int`，并支持非 BMP 字面量在 `u` 中截断、在 `u` 字符串中生成代理对。
+- 语法层按编码推断/分配字符串数组元素类型与长度（`L` 元素为 `int`、`u` 为 `unsigned short`、`U` 为 `unsigned int`），全局与局部初始化均按编码后的字节序列写入，修复局部 `wchar_t s[] = L"..."` 长度推断和内容错位。
+- 预处理器重写相邻字符串字面量拼接：支持窄串、`u8`、`L`、`u`、`U` 混合前缀并提升到宽编码；按字面量分段重新编码，避免把 `"\x9" "0"` 错误合并成 `\x90` 的转义跨边界问题；同时保留 `"あ" L""` 的 Unicode 码点展开与 `"\343\201\202" L""` 的原始转义码元差异。
+- 新增回归 `tests/scc_suite/advanced/35_wide_string_concat.c`，覆盖四种前缀的 `sizeof`、宽/char16/char32 字符常量与截断、UTF-16 代理对、UTF-32、窄串转义边界拼接、混合前缀拼接和局部宽数组；ELF 执行与 PE compile/link-only 均通过。
+- 影响：c-testsuite 保持 `220/220`；`tests/scc_suite` `49→50`；TinyCC tests2 保持 `101/150`；wacc `101/101`；chibicc `17→19/41`（`string.c`、`unicode.c` 通过，编译失败 `9→7`）；多套件合计 `488/561→491/562`；PE `run_scc_suite.sh` `59/63→60/64`（4 项既有 PE 限制不变）。
 
 本轮修复（多测试集覆盖：位域/整数提升与条件运算符类型合并）：
 

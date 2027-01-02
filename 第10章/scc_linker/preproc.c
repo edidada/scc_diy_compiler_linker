@@ -1158,47 +1158,209 @@ static void process_text(const char *text, FILE *out, const char *display, int d
 }
 
 
-/* Concatenate adjacent string literals (C translation phase 6). */
+/* Concatenate adjacent string literals (C translation phase 6).
+ * Supports narrow, u8, L, u and U prefixes, merging mixed-prefix adjacent
+ * literals into the widest encoding and preserving escape-boundary semantics
+ * (e.g. "\x9" "0" must stay two characters, not become "\x90"). */
+static int pp_hexval(int c){
+    if(c>='0'&&c<='9') return c-'0';
+    if(c>='a'&&c<='f') return c-'a'+10;
+    if(c>='A'&&c<='F') return c-'A'+10;
+    return -1;
+}
+static int pp_str_prefix(const char *s,int i,int *pref,int *qpos){
+    if(i>0 && is_idc(s[i-1])) return 0;
+    if(s[i]=='"'){ *pref=0; *qpos=i; return 1; }
+    if(s[i]=='L' && s[i+1]=='"'){ *pref=1; *qpos=i+1; return 1; }
+    if(s[i]=='u' && s[i+1]=='"'){ *pref=2; *qpos=i+1; return 1; }
+    if(s[i]=='U' && s[i+1]=='"'){ *pref=3; *qpos=i+1; return 1; }
+    if(s[i]=='u' && s[i+1]=='8' && s[i+2]=='"'){ *pref=4; *qpos=i+2; return 1; }
+    return 0;
+}
+static void pp_emit_byte(PBuf *out,unsigned long v){
+    char buf[8]; sprintf(buf,"\\%03o",(unsigned)(v&0xff)); pb_s(out,buf);
+}
+static void pp_emit_narrow_utf8(PBuf *out,unsigned long cp){
+    if(cp<=0x7f) pp_emit_byte(out,cp);
+    else if(cp<=0x7ff){ pp_emit_byte(out,0xc0|(cp>>6)); pp_emit_byte(out,0x80|(cp&0x3f)); }
+    else if(cp<=0xffff){ pp_emit_byte(out,0xe0|(cp>>12)); pp_emit_byte(out,0x80|((cp>>6)&0x3f)); pp_emit_byte(out,0x80|(cp&0x3f)); }
+    else if(cp<=0x10ffff){ pp_emit_byte(out,0xf0|(cp>>18)); pp_emit_byte(out,0x80|((cp>>12)&0x3f)); pp_emit_byte(out,0x80|((cp>>6)&0x3f)); pp_emit_byte(out,0x80|(cp&0x3f)); }
+    else pp_emit_byte(out,cp);
+}
+static void pp_emit_wide_unit(PBuf *out,unsigned long v){
+    char buf[32]; sprintf(buf,"\\x%lx",v&0xffffffffUL); pb_s(out,buf);
+}
+static void pp_emit_wide_cp(PBuf *out,int pref,unsigned long cp){
+    if(pref==2){
+        if(cp>0xffff && cp<=0x10ffffUL){
+            unsigned long v=cp-0x10000UL;
+            pp_emit_wide_unit(out,0xd800UL+(v>>10));
+            pp_emit_wide_unit(out,0xdc00UL+(v&0x3ffUL));
+        } else pp_emit_wide_unit(out,cp&0xffffUL);
+    } else pp_emit_wide_unit(out,cp&0xffffffffUL);
+}
+static void pp_emit_cp(PBuf *out,int pref,unsigned long cp,int from_ucn){
+    if(pref==1 || pref==2 || pref==3) pp_emit_wide_cp(out,pref,cp);
+    else if(from_ucn) pp_emit_narrow_utf8(out,cp);
+    else pp_emit_byte(out,cp);
+}
+static void pp_decode_segment(PBuf *out,int pref,const char *in,int len){
+    int j=0;
+    while(j<len){
+        unsigned char b=(unsigned char)in[j];
+        if(b=='\\' && j+1<len){
+            int c=(unsigned char)in[++j];
+            j++;
+            if(c>='0'&&c<='7'){
+                unsigned long v=(unsigned long)(c-'0'); int n=1;
+                while(n<3 && j<len && in[j]>='0' && in[j]<='7'){ v=v*8+(unsigned long)(in[j++]-'0'); n++; }
+                pp_emit_cp(out,pref,v,0);
+                continue;
+            }
+            if(c=='x'){
+                unsigned long v=0;
+                while(j<len && pp_hexval((unsigned char)in[j])>=0){ v=v*16+(unsigned long)pp_hexval((unsigned char)in[j]); j++; }
+                pp_emit_cp(out,pref,v,0);
+                continue;
+            }
+            if(c=='u' || c=='U'){
+                int need=(c=='u')?4:8, k, ok=1; unsigned long cp=0;
+                for(k=0;k<need;k++){
+                    int d=(j<len)?pp_hexval((unsigned char)in[j]):-1;
+                    if(d<0){ ok=0; break; }
+                    cp=cp*16+(unsigned long)d; j++;
+                }
+                pp_emit_cp(out,pref,ok?cp:(unsigned long)c,ok);
+                continue;
+            }
+            {
+                unsigned long v;
+                switch(c){
+                    case 'a': v=7; break; case 'b': v=8; break; case 'f': v=12; break;
+                    case 'n': v=10; break; case 'r': v=13; break; case 't': v=9; break;
+                    case 'v': v=11; break; case 'e': v=27; break; case '\\': v='\\'; break;
+                    case '\'': v='\''; break; case '"': v='"'; break; case '?': v='?'; break;
+                    default: v=(unsigned long)c; break;
+                }
+                pp_emit_cp(out,pref,v,0);
+            }
+            continue;
+        }
+        if(b<0x80){ pp_emit_cp(out,pref,(unsigned long)b,0); j++; continue; }
+        if(pref==0 || pref==4){
+            pp_emit_byte(out,b); j++; continue;
+        }
+        {
+            int need=1, k; unsigned long cp;
+            if((b&0xe0)==0xc0) need=2;
+            else if((b&0xf0)==0xe0) need=3;
+            else if((b&0xf8)==0xf0) need=4;
+            if(need==1 || j+need>len){ pp_emit_wide_cp(out,pref,b); j++; continue; }
+            for(k=1;k<need;k++){
+                if(((unsigned char)in[j+k]&0xc0)!=0x80){ need=0; break; }
+            }
+            if(!need){ pp_emit_wide_cp(out,pref,b); j++; continue; }
+            if(need==2) cp=((unsigned long)(b&0x1f)<<6)|((unsigned char)in[j+1]&0x3f);
+            else if(need==3) cp=((unsigned long)(b&0x0f)<<12)|((unsigned long)((unsigned char)in[j+1]&0x3f)<<6)|((unsigned char)in[j+2]&0x3f);
+            else cp=((unsigned long)(b&0x07)<<18)|((unsigned long)((unsigned char)in[j+1]&0x3f)<<12)|((unsigned long)((unsigned char)in[j+2]&0x3f)<<6)|((unsigned char)in[j+3]&0x3f);
+            pp_emit_wide_cp(out,pref,cp);
+            j+=need;
+        }
+    }
+}
+static const char *pp_pref_text(int pref){
+    if(pref==1) return "L";
+    if(pref==2) return "u";
+    if(pref==3) return "U";
+    if(pref==4) return "u8";
+    return "";
+}
 static char *concat_strings(const char *s){
     PBuf out; pb_init(&out); int i=0,n=strlen(s);
     while(i<n){
         if(s[i]=='\''){
             pb_ch(&out,s[i++]);
-            while(i<n){ pb_ch(&out,s[i]); if(s[i]=='\\'&&i+1<n){i++;pb_ch(&out,s[i]);} else if(s[i]=='\''){i++;break;} i++; }
+            while(i<n){
+                pb_ch(&out,s[i]);
+                if(s[i]=='\\'&&i+1<n){ i++; pb_ch(&out,s[i++]); }
+                else if(s[i]=='\''){ i++; break; }
+                else i++;
+            }
             continue;
         }
-        if(s[i]=='"'){
-            PBuf inner; pb_init(&inner); int j=i+1;
-            for(;;){
-                int k=j; if(k>=n) break;
-                if(s[k]=='"'){ j=k+1; break; }
-                if(s[k]=='\\' && k+1<n){ pb_ch(&inner,s[k]); pb_ch(&inner,s[k+1]); j=k+2; }
-                else { pb_ch(&inner,s[k]); j=k+1; }
-            }
-            /* Look ahead for another adjacent string literal. */
-            int m=j;
-            for(;;){
-                while(m<n && (s[m]==' '||s[m]=='\t')) m++;
-                if(m<n && s[m]=='"'){
-                    j=m+1;
-                    for(;;){
-                        int k=j; if(k>=n) break;
-                        if(s[k]=='"'){ j=k+1; break; }
-                        if(s[k]=='\\' && k+1<n){ pb_ch(&inner,s[k]); pb_ch(&inner,s[k+1]); j=k+2; }
-                        else { pb_ch(&inner,s[k]); j=k+1; }
+        {
+            int pref0=0,qpos0=0;
+            if(pp_str_prefix(s,i,&pref0,&qpos0)){
+                const char *starts[64];
+                int prefs[64], ilens[64], ends[64];
+                int nseg=0, pos=i, first_j=0;
+                while(nseg<64){
+                    int pref=0,qpos=0;
+                    if(!pp_str_prefix(s,pos,&pref,&qpos)) break;
+                    int j=qpos+1, inner_start=j;
+                    while(j<n){
+                        if(s[j]=='\\' && j+1<n){ j+=2; continue; }
+                        if(s[j]=='"') break;
+                        j++;
                     }
-                    m=j;
-                } else break;
+                    int inner_len=j-inner_start;
+                    int end=(j<n && s[j]=='"')?j+1:j;
+                    starts[nseg]=s+i;
+                    prefs[nseg]=pref; ilens[nseg]=inner_len; ends[nseg]=end;
+                    (void)inner_start;
+                    nseg++;
+                    if(nseg==1) first_j=end;
+                    pos=end;
+                    int k=pos;
+                    while(k<n && (s[k]==' '||s[k]=='\t')) k++;
+                    if(k<n && pp_str_prefix(s,k,&pref,&qpos)){
+                        pos=k; continue;
+                    }
+                    break;
+                }
+                if(nseg==1){
+                    int k;
+                    for(k=i;k<first_j && k<n;k++) pb_ch(&out,s[k]);
+                    i=first_j;
+                    continue;
+                }
+                int rpref=0;
+                int q;
+                for(q=0;q<nseg;q++){
+                    if(prefs[q]==1){ rpref=1; break; }
+                    if(prefs[q]==3 && rpref==0) rpref=3;
+                    else if(prefs[q]==2 && rpref==0) rpref=2;
+                    else if(prefs[q]==4 && rpref==0) rpref=4;
+                }
+                pb_s(&out,pp_pref_text(rpref)); pb_ch(&out,'"');
+                pos=i;
+                for(q=0;q<nseg;q++){
+                    int pref=0,qpos=0, j;
+                    if(!pp_str_prefix(s,pos,&pref,&qpos)) break;
+                    int inner_start=qpos+1;
+                    j=inner_start;
+                    while(j<n){
+                        if(s[j]=='\\' && j+1<n){ j+=2; continue; }
+                        if(s[j]=='"') break;
+                        j++;
+                    }
+                    pp_decode_segment(&out,rpref,s+inner_start,j-inner_start);
+                    pos=(j<n && s[j]=='"')?j+1:j;
+                    int k=pos;
+                    while(k<n && (s[k]==' '||s[k]=='\t')) k++;
+                    if(k<n && pp_str_prefix(s,k,&pref,&qpos)) pos=k;
+                    else break;
+                }
+                pb_ch(&out,'"');
+                i=pos;
+                continue;
             }
-            pb_ch(&out,'"'); pb_n(&out,inner.s,inner.len); pb_ch(&out,'"');
-            free(inner.s); i=j; continue;
         }
         pb_ch(&out,s[i++]);
     }
     return pb_take(&out);
 }
 
-/* Open fname, preprocess it, and return a rewound temp stream for the lexer. */
 FILE *preprocess_open(const char *fname){
     char *raw;
     pp_counter=0;

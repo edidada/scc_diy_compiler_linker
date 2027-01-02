@@ -232,6 +232,30 @@ static void make_unique_array_ref(Type *type)
 	type->ref = an;
 }
 
+static int str_unit_size_for_enc(int enc)
+{
+	return (enc == 2) ? 2 : ((enc == 1 || enc == 3) ? 4 : 1);
+}
+
+static Type str_elem_type_for_enc(int enc)
+{
+	Type t = int_type;
+	t.ref = NULL;
+	if (enc == 1) t.t = T_INT;
+	else if (enc == 2) t.t = T_SHORT | T_QUNSIGNED;
+	else if (enc == 3) t.t = T_INT | T_QUNSIGNED;
+	else t.t = T_CHAR;
+	return t;
+}
+
+static int str_total_units(void)
+{
+	int es = str_unit_size_for_enc(tkstr_enc);
+	if (es == 1)
+		return tkstr.count;
+	return tkstr.count / es;
+}
+
 static int infer_array_len(Type *type)
 {
 	int n, i, t;
@@ -266,24 +290,7 @@ static int infer_array_len(Type *type)
 	if (n <= 0)
 		return 0;
 	if (tok_capture_code(0) == TK_CSTR)
-	{
-		if (tok_capture_wide(0))
-		{
-			int k = 0, j = 0;
-			const unsigned char *u = (const unsigned char *)tkstr.data;
-			while (j < tkstr.count && u[j])
-			{
-				if (u[j] < 0x80) j += 1;
-				else if ((u[j] & 0xE0) == 0xC0) j += 2;
-				else if ((u[j] & 0xF0) == 0xE0) j += 3;
-				else if ((u[j] & 0xF8) == 0xF0) j += 4;
-				else j += 1;
-				k++;
-			}
-			return k + 1;
-		}
-		return tok_capture_strcount(0);
-	}
+		return str_total_units();
 	if (tok_capture_code(0) != TK_BEGIN || !type || !type->ref)
 		return 0;
 	{
@@ -1364,42 +1371,13 @@ static void initializer_string(Type *type, int c, Section *sec)
 	int size, align, n;
 	type_size(type, &align);
 	size = type_size(type, &align);
-	if (tkstr_wide)
-	{
-		int *cps = (int *)malloc(sizeof(int) * (tkstr.count + 2));
-		int ncp, slots, i;
-		ncp = utf8_decode_all((const unsigned char *)tkstr.data, tkstr.count, cps, tkstr.count + 1);
-		slots = size / 4;
-		if (sec)
-		{
-			for (i = 0; i < slots; i++)
-			{
-				int val = (i < ncp) ? cps[i] : 0;
-				memcpy(sec->data + c + i * 4, &val, 4);
-			}
-		}
-		else
-		{
-			Type it;
-			it.t = T_INT;
-			it.ref = NULL;
-			for (i = 0; i < slots; i++)
-			{
-				int val = (i < ncp) ? cps[i] : 0;
-				operand_push(&it, SC_GLOBAL, val);
-				init_variable(&it, NULL, c + i * 4, 0);
-			}
-		}
-		free(cps);
-		get_token();
-		return;
-	}
 	if (sec)
 	{
 		n = tkstr.count;
 		if (n > size)
 			n = size;
-		memcpy(sec->data + c, tkstr.data, n);
+		if (n > 0)
+			memcpy(sec->data + c, tkstr.data, n);
 		get_token();
 	}
 	else
@@ -4665,17 +4643,28 @@ void primary_expression()
         get_token();
         break;
     case TK_CCHAR:
-        operand_push(&int_type, SC_GLOBAL, tkvalue);
+        {
+            Type ct = int_type;
+            long long cv = tkvalue;
+            if (tkstr_enc == 2) { ct.t = T_SHORT | T_QUNSIGNED; cv = (unsigned short)tkvalue; }
+            else if (tkstr_enc == 3) { ct.t = T_INT | T_QUNSIGNED; cv = (unsigned int)tkvalue; }
+            operand_push(&ct, SC_GLOBAL, cv);
+        }
 		get_token();
         break;
 	case TK_CSTR:
-		t = T_CHAR;
-        type.t = t;
-        mk_pointer(&type);
-        type.t |= T_ARRAY;
-        sec = allocate_storage(&type,SC_GLOBAL, 2, 0, &addr);
-		var_sym_put(&type, SC_GLOBAL, 0, addr);
-        initializer(&type, addr, sec);  
+        {
+            Type elem = str_elem_type_for_enc(tkstr_enc);
+            type = elem;
+            mk_pointer(&type);
+            type.t |= T_ARRAY;
+            if (type.ref)
+                type.ref->c = str_total_units();
+            sec = allocate_storage(&type,SC_GLOBAL, 2, 0, &addr);
+            var_sym_put(&type, SC_GLOBAL, 0, addr);
+            initializer(&type, addr, sec);
+            (void)t;
+        }
         break;
 	case KW_GENERIC:
 		generic_selection();

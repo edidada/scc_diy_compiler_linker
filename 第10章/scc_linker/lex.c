@@ -5,6 +5,7 @@ TkWord* tk_hashtable[MAXKEY];	// 单词哈希表
 DynArray tktable;				// 单词表中放置标识符，包括变量名,函数名,结构定义名
 DynString tkstr;				// 单词字符串
 int tkstr_wide;
+int tkstr_enc;
 DynString sourcestr;			// 单词源码字符串
 int tkvalue;
 long long tkvalue64;					// 单词值(单词为整型常量)
@@ -454,11 +455,73 @@ void parse_num()
  * 功能:	解析字符常量、字符串常量
  * sep:		字符常量界符标识为单引号(')
 			字符串常量界符标识为双引号(")
+ * 说明:	tkstr_enc 在调用前设置：
+ *			0 普通窄字符串/字符；1 L 宽字符；2 u char16_t；3 U char32_t；4 u8
+ *			宽编码在 tkstr 中按小端码元保存（L/U 为 4 字节，u 为 2 字节），
+ *			并附带一个零终止码元；窄编码保持 UTF-8/字节串并附带 NUL。
  **********************************************************/
+static void str_append_unit(DynString *ds, unsigned long v, int bytes)
+{
+	int i;
+	for (i = 0; i < bytes; i++)
+		dynstring_chcat(ds, (char)((v >> (i * 8)) & 0xff));
+}
+
+static void str_emit_wide_cp(int enc, unsigned long cp, int is_char)
+{
+	if (enc == 1 || enc == 3)
+	{
+		str_append_unit(&tkstr, cp & 0xffffffffUL, 4);
+	}
+	else if (enc == 2)
+	{
+		if (cp > 0xffff && !is_char && cp <= 0x10ffffUL)
+		{
+			unsigned long v = cp - 0x10000UL;
+			str_append_unit(&tkstr, 0xd800UL + (v >> 10), 2);
+			str_append_unit(&tkstr, 0xdc00UL + (v & 0x3ffUL), 2);
+		}
+		else
+		{
+			str_append_unit(&tkstr, cp & 0xffffUL, 2);
+		}
+	}
+}
+
+static void str_emit_utf8_cp(unsigned long cp)
+{
+	if (cp <= 0x7f)
+	{
+		dynstring_chcat(&tkstr, (char)cp);
+	}
+	else if (cp <= 0x7ff)
+	{
+		dynstring_chcat(&tkstr, (char)(0xc0 | (cp >> 6)));
+		dynstring_chcat(&tkstr, (char)(0x80 | (cp & 0x3f)));
+	}
+	else if (cp <= 0xffff)
+	{
+		dynstring_chcat(&tkstr, (char)(0xe0 | (cp >> 12)));
+		dynstring_chcat(&tkstr, (char)(0x80 | ((cp >> 6) & 0x3f)));
+		dynstring_chcat(&tkstr, (char)(0x80 | (cp & 0x3f)));
+	}
+	else if (cp <= 0x10ffff)
+	{
+		dynstring_chcat(&tkstr, (char)(0xf0 | (cp >> 18)));
+		dynstring_chcat(&tkstr, (char)(0x80 | ((cp >> 12) & 0x3f)));
+		dynstring_chcat(&tkstr, (char)(0x80 | ((cp >> 6) & 0x3f)));
+		dynstring_chcat(&tkstr, (char)(0x80 | (cp & 0x3f)));
+	}
+	else
+		error("非法的通用字符名");
+}
+
 void parse_string(char sep)
 {
+	int enc = tkstr_enc;
+	int is_wide = (enc == 1 || enc == 2 || enc == 3);
+	int is_char = (sep == '\'');
 	char c;
-	tkstr_wide = 0;
 	dynstring_reset(&tkstr);
 	dynstring_reset(&sourcestr);
 	dynstring_chcat(&sourcestr, sep);
@@ -473,21 +536,23 @@ void parse_string(char sep)
 			getch();
 			if (ch >= '0' && ch <= '7')
 			{
-				int val = 0, n = 0;
+				unsigned long val = 0;
+				int n = 0;
 				while (n < 3 && ch >= '0' && ch <= '7')
 				{
-					val = val * 8 + (ch - '0');
+					val = val * 8 + (unsigned long)(ch - '0');
 					dynstring_chcat(&sourcestr, ch);
 					getch();
 					n++;
 				}
-				c = (char)val;
-				dynstring_chcat(&tkstr, c);
+				if (is_wide) str_emit_wide_cp(enc, val, is_char);
+				else dynstring_chcat(&tkstr, (char)val);
 				continue;
 			}
 			if (ch == 'x')
 			{
-				int val = 0, got = 0;
+				unsigned long val = 0;
+				int got = 0;
 				dynstring_chcat(&sourcestr, ch);
 				getch();
 				for (;;)
@@ -497,13 +562,13 @@ void parse_string(char sep)
 					else if (ch >= 'a' && ch <= 'f') d = ch - 'a' + 10;
 					else if (ch >= 'A' && ch <= 'F') d = ch - 'A' + 10;
 					else break;
-					val = val * 16 + d;
+					val = val * 16 + (unsigned long)d;
 					dynstring_chcat(&sourcestr, ch);
 					getch();
 					got++;
 				}
-				c = (char)val;
-				dynstring_chcat(&tkstr, c);
+				if (is_wide) str_emit_wide_cp(enc, val, is_char);
+				else dynstring_chcat(&tkstr, (char)val);
 				(void)got;
 				continue;
 			}
@@ -529,31 +594,8 @@ void parse_string(char sep)
 				}
 				if (valid && n == need)
 				{
-					/* 将通用字符名编码为 UTF-8；宽字符串初始化时再按 UTF-8 解码为码点。 */
-					if (cp <= 0x7f)
-					{
-						dynstring_chcat(&tkstr, (char)cp);
-					}
-					else if (cp <= 0x7ff)
-					{
-						dynstring_chcat(&tkstr, (char)(0xc0 | (cp >> 6)));
-						dynstring_chcat(&tkstr, (char)(0x80 | (cp & 0x3f)));
-					}
-					else if (cp <= 0xffff)
-					{
-						dynstring_chcat(&tkstr, (char)(0xe0 | (cp >> 12)));
-						dynstring_chcat(&tkstr, (char)(0x80 | ((cp >> 6) & 0x3f)));
-						dynstring_chcat(&tkstr, (char)(0x80 | (cp & 0x3f)));
-					}
-					else if (cp <= 0x10ffff)
-					{
-						dynstring_chcat(&tkstr, (char)(0xf0 | (cp >> 18)));
-						dynstring_chcat(&tkstr, (char)(0x80 | ((cp >> 12) & 0x3f)));
-						dynstring_chcat(&tkstr, (char)(0x80 | ((cp >> 6) & 0x3f)));
-						dynstring_chcat(&tkstr, (char)(0x80 | (cp & 0x3f)));
-					}
-					else
-						error("非法的通用字符名");
+					if (is_wide) str_emit_wide_cp(enc, cp, is_char);
+					else str_emit_utf8_cp(cp);
 				}
 				else
 					error("非法的通用字符名转义");
@@ -569,6 +611,7 @@ void parse_string(char sep)
 			case 'v': c = '\v'; break;
 			case 'f': c = '\f'; break;
 			case 'r': c = '\r'; break;
+			case 'e': c = 27; break;
 			case '\"': c = '\"'; break;
 			case '\'': c = '\''; break;
 			case '\\': c = '\\'; break;
@@ -577,17 +620,61 @@ void parse_string(char sep)
 				c = ch;
 				break;
 			}
-			dynstring_chcat(&tkstr, c);
+			if (is_wide) str_emit_wide_cp(enc, (unsigned char)c, is_char);
+			else dynstring_chcat(&tkstr, c);
 			getch();
 		}
 		else
 		{
-			dynstring_chcat(&tkstr, ch);
-			dynstring_chcat(&sourcestr, ch);
-			getch();
+			unsigned char b = (unsigned char)ch;
+			if (is_wide && b >= 0x80)
+			{
+				unsigned char buf[4];
+				int need = 1, got = 1, i;
+				unsigned long cp;
+				buf[0] = b;
+				if ((b & 0xe0) == 0xc0) need = 2;
+				else if ((b & 0xf0) == 0xe0) need = 3;
+				else if ((b & 0xf8) == 0xf0) need = 4;
+				if (need > 1)
+				{
+					for (i = 1; i < need; i++)
+					{
+						getch();
+						if (ch == EOF || ch == sep || (unsigned char)ch < 0x80 || (unsigned char)ch >= 0xc0)
+							break;
+						buf[got++] = (unsigned char)ch;
+					}
+				}
+				for (i = 0; i < got; i++)
+					dynstring_chcat(&sourcestr, (char)buf[i]);
+				if (got == need)
+				{
+					if (need == 2) cp = ((unsigned long)(buf[0] & 0x1f) << 6) | (buf[1] & 0x3f);
+					else if (need == 3) cp = ((unsigned long)(buf[0] & 0x0f) << 12) | ((unsigned long)(buf[1] & 0x3f) << 6) | (buf[2] & 0x3f);
+					else cp = ((unsigned long)(buf[0] & 0x07) << 18) | ((unsigned long)(buf[1] & 0x3f) << 12) | ((unsigned long)(buf[2] & 0x3f) << 6) | (buf[3] & 0x3f);
+				}
+				else cp = buf[0];
+				str_emit_wide_cp(enc, cp, is_char);
+				if (need == 1 || got == need)
+					getch();
+			}
+			else
+			{
+				if (is_wide) str_emit_wide_cp(enc, (unsigned long)b, is_char);
+				else dynstring_chcat(&tkstr, ch);
+				dynstring_chcat(&sourcestr, ch);
+				getch();
+			}
 		}
 	}
-	dynstring_chcat(&tkstr, '\0');
+	if (is_wide)
+	{
+		if (enc == 2) str_append_unit(&tkstr, 0, 2);
+		else str_append_unit(&tkstr, 0, 4);
+	}
+	else
+		dynstring_chcat(&tkstr, '\0');
 	dynstring_chcat(&sourcestr, sep);
 	dynstring_chcat(&sourcestr, '\0');
 	getch();
@@ -899,6 +986,7 @@ typedef struct SavedToken
 	char *data;
 	int count;
 	int wide;
+	int enc;
 	int num_long;
 	int num_unsigned;
 	int num_hex;
@@ -942,6 +1030,7 @@ static void cap_record_current(void)
 	st->data = NULL;
 	st->count = 0;
 	st->wide = tkstr_wide;
+	st->enc = tkstr_enc;
 	st->num_long = tkint_long;
 	st->num_unsigned = tkint_unsigned;
 	st->num_hex = tkint_hex;
@@ -964,6 +1053,7 @@ static void cap_restore_token(SavedToken *st)
 	tkvalue = st->value;
 	tkvalue64 = st->value64;
 	tkstr_wide = st->wide;
+	tkstr_enc = st->enc;
 	tkint_long = st->num_long;
 	tkint_unsigned = st->num_unsigned;
 	tkint_hex = st->num_hex;
@@ -1022,6 +1112,7 @@ int tok_capture_code(int i) { return (i >= 0 && i < cap_n) ? cap_tokens[i].code 
 int tok_capture_value(int i) { return (i >= 0 && i < cap_n) ? cap_tokens[i].value : 0; }
 int tok_capture_strcount(int i) { return (i >= 0 && i < cap_n) ? cap_tokens[i].count : 0; }
 int tok_capture_wide(int i) { return (i >= 0 && i < cap_n) ? cap_tokens[i].wide : 0; }
+int tok_capture_enc(int i) { return (i >= 0 && i < cap_n) ? cap_tokens[i].enc : 0; }
 
 typedef struct TokSnap
 {
@@ -1038,6 +1129,7 @@ static SavedToken snap_make_current(void)
 	st.data = NULL;
 	st.count = 0;
 	st.wide = tkstr_wide;
+	st.enc = tkstr_enc;
 	st.num_long = tkint_long;
 	st.num_unsigned = tkint_unsigned;
 	st.num_hex = tkint_hex;
@@ -1143,6 +1235,8 @@ void get_token()
 		play_sp--;
 	}
 	preprocess();
+	tkstr_enc = 0;
+	tkstr_wide = 0;
 	if ((unsigned char)ch >= 0x80 && ch != (char)-1)
 	{
 		TkWord* tp;
@@ -1167,16 +1261,35 @@ void get_token()
     case '_': case '$':
 		{
 			TkWord* tp;
+			int pref = 0;
 			parse_identifier();
-			if (tkstr.data[0] == 'L' && tkstr.data[1] == '\0' &&
-			    (ch == '\'' || ch == '"'))
+			if (tkstr.data[0] == 'L' && tkstr.data[1] == '\0') pref = 1;
+			else if (tkstr.data[0] == 'u' && tkstr.data[1] == '\0') pref = 2;
+			else if (tkstr.data[0] == 'U' && tkstr.data[1] == '\0') pref = 3;
+			else if (tkstr.data[0] == 'u' && tkstr.data[1] == '8' && tkstr.data[2] == '\0') pref = 4;
+			if (pref && ((pref == 4 && ch == '"') ||
+			             (pref != 4 && (ch == '\'' || ch == '"'))))
 			{
 				char quote = ch;
-				parse_string(ch);
-				tkstr_wide = 1;
+				tkstr_enc = pref;
+				tkstr_wide = (pref == 1);
+				parse_string(quote);
 				token = (quote == '\'') ? TK_CCHAR : TK_CSTR;
 				if (token == TK_CCHAR)
-					tkvalue = *(char *)tkstr.data;
+				{
+					if (pref == 2)
+					{
+						unsigned short uval = (unsigned short)((unsigned char)tkstr.data[0] |
+							((unsigned short)(unsigned char)tkstr.data[1] << 8));
+						tkvalue = (int)uval;
+					}
+					else
+					{
+						int ival;
+						memcpy(&ival, tkstr.data, 4);
+						tkvalue = ival;
+					}
+				}
 				break;
 			}
 			tp = tkword_insert(tkstr.data);

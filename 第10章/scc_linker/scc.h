@@ -409,6 +409,7 @@ enum e_OutType
                                  
 extern DynString tkstr;
 extern int tkstr_wide;
+extern int tkstr_enc;
 extern DynArray sections;
 extern FILE *fin;
 extern char ch;
