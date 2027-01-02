@@ -503,6 +503,58 @@ void parse_string(char sep)
 				(void)got;
 				continue;
 			}
+			if (ch == 'u' || ch == 'U')
+			{
+				int need = (ch == 'u') ? 4 : 8;
+				int n = 0;
+				unsigned long cp = 0;
+				int valid = 1;
+				dynstring_chcat(&sourcestr, ch);
+				getch();
+				while (n < need)
+				{
+					int d;
+					if (ch >= '0' && ch <= '9') d = ch - '0';
+					else if (ch >= 'a' && ch <= 'f') d = ch - 'a' + 10;
+					else if (ch >= 'A' && ch <= 'F') d = ch - 'A' + 10;
+					else { valid = 0; break; }
+					cp = (cp << 4) | (unsigned long)d;
+					dynstring_chcat(&sourcestr, ch);
+					getch();
+					n++;
+				}
+				if (valid && n == need)
+				{
+					/* 将通用字符名编码为 UTF-8；宽字符串初始化时再按 UTF-8 解码为码点。 */
+					if (cp <= 0x7f)
+					{
+						dynstring_chcat(&tkstr, (char)cp);
+					}
+					else if (cp <= 0x7ff)
+					{
+						dynstring_chcat(&tkstr, (char)(0xc0 | (cp >> 6)));
+						dynstring_chcat(&tkstr, (char)(0x80 | (cp & 0x3f)));
+					}
+					else if (cp <= 0xffff)
+					{
+						dynstring_chcat(&tkstr, (char)(0xe0 | (cp >> 12)));
+						dynstring_chcat(&tkstr, (char)(0x80 | ((cp >> 6) & 0x3f)));
+						dynstring_chcat(&tkstr, (char)(0x80 | (cp & 0x3f)));
+					}
+					else if (cp <= 0x10ffff)
+					{
+						dynstring_chcat(&tkstr, (char)(0xf0 | (cp >> 18)));
+						dynstring_chcat(&tkstr, (char)(0x80 | ((cp >> 12) & 0x3f)));
+						dynstring_chcat(&tkstr, (char)(0x80 | ((cp >> 6) & 0x3f)));
+						dynstring_chcat(&tkstr, (char)(0x80 | (cp & 0x3f)));
+					}
+					else
+						error("非法的通用字符名");
+				}
+				else
+					error("非法的通用字符名转义");
+				continue;
+			}
 			dynstring_chcat(&sourcestr, ch);
 			switch (ch)
 			{

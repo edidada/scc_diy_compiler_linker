@@ -36,7 +36,8 @@
 - 多测试集覆盖轮（GNU 空初始化器推断零长度数组、灵活数组成员尺寸与初始化、TinyCC `diff -Nbu` 输出比较对齐）：c-testsuite 保持 `220/220`；`tests/scc_suite` 35→36；TinyCC tests2 87→92（35_sizeof、38_multiple_array_index、71_macro_empty_arg、76_dollars_in_identifiers、80_flexarray 通过）；wacc 101/101；多套件合计 `443/506→449/507`。
 - M6 标准头补充（内置 `math.h` 补齐 C99 双精度数学函数声明与常量）：c-testsuite 保持 `220/220`；`tests/scc_suite` 36→37；TinyCC tests2 92→93（`24_math_library.c` 通过）；wacc 101/101；多套件合计 `449/507→451/508`。
 - M8 控制流补充（GNU `switch` case 范围 `case lo ... hi`、64 位有符号/无符号 switch 控制表达式与 case 常量表达式解析）：c-testsuite 保持 `220/220`；`tests/scc_suite` 37→38；TinyCC tests2 93→94（`118_switch.c` 通过）；wacc 101/101；多套件合计 `451/508→453/509`。
-- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 48/52 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
+- M6 词法补充（窄/宽字符串字面量中的 C99 通用字符名 `\uXXXX`/`\UXXXXXXXX` 按 UTF-8 编码，宽字符串初始化再解码为对应码点）：c-testsuite 保持 `220/220`；`tests/scc_suite` 38→39；TinyCC tests2 94→95（`97_utf8_string_literal.c` 通过）；wacc 101/101；多套件合计 `453/509→455/510`。
+- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 49/53 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
 
 ## 里程碑
 
@@ -70,7 +71,7 @@
 - [x] `switch/case/default`、`goto/label`。
 - [x] 严格短路 `&&/||`、条件运算符 `?:`、逗号表达式完整语义。
 - [x] GNU 语句表达式 `({ ... })`、`__builtin_expect`/`__builtin_constant_p`、`_Bool` 与内建预定义宏（`__SIZE_TYPE__`、`__WCHAR_TYPE__`、`__INT_MAX__` 等），00213/00214 通过。
-- [x] 强制类型转换、指针与整数互转、字符转义/宽字符前缀。
+- [x] 强制类型转换、指针与整数互转、字符转义/宽字符前缀；窄/宽字符串字面量支持 C99 通用字符名 `\uXXXX`/`\UXXXXXXXX`（按 UTF-8 写入，宽字符串解码为码点）。
 - [x] 指针算术、复合赋值和自增自减对指针/动态左值步长的完整语义。
 - 验收：对照 `single-exec` 中的控制流/运算符用例逐项通过。
 
