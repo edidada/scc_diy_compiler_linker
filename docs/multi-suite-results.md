@@ -401,3 +401,12 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 - 修复 `sym_direct_push` 未初始化 `Symbol` 新增字段及既有 `r`/`flex_extra`/`prev_tok` 字段导致的非确定性布局（曾有测试随机按 packed 布局运行崩溃）。
 - 新增回归 `tests/scc_suite/advanced/59_gnu_attributes_layout.c`，覆盖 packed 结构体前后置属性、packed typedef、aligned 结构体、类型名属性、局部变量后缀属性与标签属性语句。
 - 影响：chibicc `attribute.c` 由运行失败转为通过（`28→29/41`）；TinyCC `95_bitfields.c`、`95_bitfields_ms.c` 由编译失败推进到输出差异（`compile_fail` `15→13`），`102_alignas.c` 运行输出已为 `1 1 1 1`（期望包含 TinyCC 自身告警行，脚本仍计输出差异）；c-testsuite 保持 `220/220`；`tests/scc_suite` `73→74`、wacc `101/101`；多套件合计 `530/585→532/586`（新增回归后）；PE `run_scc_suite.sh` `83/87→84/88`（4 项既有 PE 限制不变）。
+
+本轮修复（M7/M8 类型系统与布局：GCC 位域、`#pragma pack` 与无符号枚举位域）：
+
+- 重构结构体/联合体布局为位域感知：非 packed 位域按声明类型分配单元边界（跨单元时换到下一个单元）、零宽位域推进到下一个声明类型边界、匿名位域占位、位域按绝对起始位记录首字节偏移与位内偏移；packed 位域按位紧排，显式 `aligned(N)` 位域在非 packed 下按 N 字节对齐并在 packed 下退化为字节对齐；`relayout_struct_type`、匿名聚合复制与初始化器同步保留位域元数据。
+- 代码生成后端新增位域读改写：按位域实际跨越的字节逐个加载/清零/写入，支持跨越 8 字节边界的宽位域、有符号符号扩展、无符号零扩展、全局静态初值位插入、局部初始化与自增自减；`Operand`/`Symbol` 新增位内偏移字段并初始化。
+- 预处理器解析 `#pragma pack(push, N)`/`pack(pop)`/`pack()` 等并发射内部状态标记，解析器在文件/语句作用域消费标记并应用 pack(1)；新增内部关键字避免 pack 指令影响宏展开和源码文本。
+- 枚举类型记录是否含负枚举值：非负枚举按无符号枚举类型处理，并支持按枚举标签跨声明复用该属性，修复 `enum tree_code code:8`（00218）和 TinyCC `92_enum_bitfield.c` 的 8 位符号扩展问题。
+- 新增回归 `tests/scc_suite/advanced/60_bitfields_layout.c`，覆盖普通/宽位域布局、packed 与 `#pragma pack` 位域、pop 后恢复自然对齐、枚举位域零扩展、零宽位域、位域初值/读写/自增。
+- 影响：c-testsuite 保持 `220/220`（修复位域实现过程中的 00218 回归）；`tests/scc_suite` `74→75/75`；TinyCC `95_bitfields.c` 通过（`108→109/150`，output_fail `15→14`）；chibicc `bitfield.c` 通过（`29→30/41`，runtime_fail `8→7`）；wacc `101/101`；多套件合计 `532/586→535/587`（91.1%）；PE `run_scc_suite.sh` `84/88→85/89`（4 项既有 PE 限制不变）。

@@ -870,9 +870,144 @@ static void emit_get_addr_to_reg(Operand *opd, int reg)
     error("Mach-O 后端: 无效左值存储类型 0x%x", opd->r);
 }
 
+static void emit_shl_imm(int reg, int imm)
+{
+    if (!imm)
+        return;
+    emit_rex(1, 0, 0, reg);
+    emit_byte(0xC1);
+    emit_byte((unsigned char)(0xE0 | (reg & 7)));
+    emit_byte((unsigned char)imm);
+}
+
+static void emit_shr_imm(int reg, int imm)
+{
+    if (!imm)
+        return;
+    emit_rex(1, 0, 0, reg);
+    emit_byte(0xC1);
+    emit_byte((unsigned char)(0xE8 | (reg & 7)));
+    emit_byte((unsigned char)imm);
+}
+
+static void emit_sar_imm(int reg, int imm)
+{
+    if (!imm)
+        return;
+    emit_rex(1, 0, 0, reg);
+    emit_byte(0xC1);
+    emit_byte((unsigned char)(0xF8 | (reg & 7)));
+    emit_byte((unsigned char)imm);
+}
+
+static void emit_and_imm(int reg, unsigned int imm)
+{
+    emit_rex(1, 0, 0, reg);
+    emit_byte(0x81);
+    emit_byte((unsigned char)(0xE0 | (reg & 7)));
+    emit_u32(imm);
+}
+
+static void emit_or_rr(int dst, int src)
+{
+    emit_rex(1, src, 0, dst);
+    emit_byte(0x09);
+    emit_modrm_reg(src, dst);
+}
+
+static void emit_and_rr(int dst, int src)
+{
+    emit_rex(1, src, 0, dst);
+    emit_byte(0x21);
+    emit_modrm_reg(src, dst);
+}
+
+/* Load a bit-field from [addr_reg]: read only the bytes containing the field,
+ * then shift/mask/sign-extend according to width and signedness. */
+static void emit_bitfield_load(int addr_reg, Type *t, int width, int bit_offset, int dest_reg)
+{
+    int total, nbytes, nlow, i;
+    int is_unsigned = type_is_unsigned(t);
+    if (width <= 0) {
+        emit_load_from_addr(addr_reg, dest_reg, t);
+        return;
+    }
+    total = bit_offset + width;
+    nbytes = (total + 7) / 8;
+    nlow = nbytes > 8 ? 8 : nbytes;
+    for (i = nlow - 1; i >= 0; i--) {
+        if (i == nlow - 1) {
+            emit_load_mem_typed(R_AX, addr_reg, i, 1, 1);
+        } else {
+            emit_shl_imm(R_AX, 8);
+            emit_load_mem_typed(R_CX, addr_reg, i, 1, 1);
+            emit_or_rr(R_AX, R_CX);
+        }
+    }
+    if (bit_offset)
+        emit_shr_imm(R_AX, bit_offset);
+    if (nbytes > 8) {
+        int k;
+        for (k = 8; k < nbytes; k++) {
+            emit_load_mem_typed(R_CX, addr_reg, k, 1, 1);
+            emit_shl_imm(R_CX, 64 - bit_offset + (k - 8) * 8);
+            emit_or_rr(R_AX, R_CX);
+        }
+    }
+    if (width < 64) {
+        emit_mov_imm64(R_CX, (1ULL << width) - 1ULL);
+        emit_and_rr(R_AX, R_CX);
+        if (!is_unsigned) {
+            emit_shl_imm(R_AX, 64 - width);
+            emit_sar_imm(R_AX, 64 - width);
+        }
+    }
+    if (dest_reg != R_AX)
+        emit_mov_rr(dest_reg, R_AX);
+}
+
+/* Store low 'width' bits of val_reg into a bit-field at [base+0].
+ * Only bytes touched by the field are read-modify-written. */
+static void emit_bitfield_store(int base, int val_reg, int width, int bit_offset)
+{
+    int total, nbytes, i, consumed;
+    if (width <= 0)
+        return;
+    total = bit_offset + width;
+    nbytes = (total + 7) / 8;
+    consumed = 0;
+    for (i = 0; i < nbytes; i++) {
+        int start = (i == 0) ? bit_offset : 0;
+        int nbits = 8 - start;
+        unsigned int mask;
+        if (nbits > width - consumed)
+            nbits = width - consumed;
+        if (nbits <= 0)
+            break;
+        mask = ((unsigned int)((1U << nbits) - 1U)) << start;
+        emit_load_mem_typed(R_CX, base, i, 1, 1);
+        emit_and_imm(R_CX, (~mask) & 0xFFU);
+        emit_mov_rr(R_DX, val_reg);
+        if (consumed)
+            emit_shr_imm(R_DX, consumed);
+        if (start)
+            emit_shl_imm(R_DX, start);
+        emit_and_imm(R_DX, mask);
+        emit_or_rr(R_CX, R_DX);
+        emit_store_mem8(base, i, R_CX);
+        consumed += nbits;
+    }
+}
+
 static void emit_get_value_to_reg(Operand *opd, int reg)
 {
     int v = opd->r & SC_VALMASK;
+    if ((opd->r & SC_LVAL) && opd->bit_width > 0) {
+        emit_get_addr_to_reg(opd, R_10);
+        emit_bitfield_load(R_10, &opd->type, opd->bit_width,
+                           opd->bit_offset, reg);
+        return;
+    }
     if (opd->r & SC_LVAL) {
         emit_get_addr_to_reg(opd, R_10);
         emit_load_from_addr(R_10, reg, &opd->type);
@@ -1728,7 +1863,10 @@ void gen_incdec_lvalue(int delta, int is_post)
     emit_mov_imm64(R_CX, (unsigned long long)(long long)step);
     emit_add_rr(R_AX, R_CX);
     emit_get_addr_to_reg(opd, R_10);
-    emit_store_to_addr(R_10, R_AX, &type);
+    if (opd->bit_width > 0)
+        emit_bitfield_store(R_10, R_AX, opd->bit_width, opd->bit_offset);
+    else
+        emit_store_to_addr(R_10, R_AX, &type);
     if (is_post)
     {
         opd->slot = old_slot;
@@ -1791,7 +1929,10 @@ void store0_1(void)
         if (lhs->type.t & T_QBOOL)
             emit_convert_rax_bits(&rhs->type, &lhs->type);
         emit_get_addr_to_reg(lhs, R_10);
-        emit_store_to_addr(R_10, R_AX, &lhs->type);
+        if (lhs->bit_width > 0)
+            emit_bitfield_store(R_10, R_AX, lhs->bit_width, lhs->bit_offset);
+        else
+            emit_store_to_addr(R_10, R_AX, &lhs->type);
     }
 
     operand_swap();
@@ -2257,6 +2398,21 @@ void init_variable(Type *type, Section *sec, int c, int v)
             error("全局变量必须用常量初始化");
         bt = type->t & T_BTYPE;
         ptr = sec->data + c;
+        if (scc_init_bit_width > 0) {
+            int j;
+            unsigned long long bv = (unsigned long long)optop->value;
+            for (j = 0; j < scc_init_bit_width; j++) {
+                int ab = scc_init_bit_offset + j;
+                unsigned char *bp = (unsigned char *)ptr + ab / 8;
+                unsigned char bm = (unsigned char)(1U << (ab % 8));
+                if ((bv >> j) & 1ULL)
+                    *bp |= bm;
+                else
+                    *bp &= (unsigned char)~bm;
+            }
+            operand_pop();
+            return;
+        }
         if (bt == T_PTR) {
             if (optop->r & SC_SYM) {
                 memset(ptr, 0, 8);
@@ -2404,6 +2560,10 @@ void init_variable(Type *type, Section *sec, int c, int v)
             operand_pop();
         } else {
             operand_push(type, SC_LOCAL | SC_LVAL, c);
+            if (scc_init_bit_width > 0) {
+                optop->bit_width = scc_init_bit_width;
+                optop->bit_offset = scc_init_bit_offset;
+            }
             operand_swap();
             store0_1();
             operand_pop();

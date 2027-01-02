@@ -50,6 +50,7 @@ Symbol *sym_direct_push(Stack *ss, int v, Type *type, int c)
     s.anon_group_union = 0;
     s.r = 0;
     s.bit_width = 0;
+    s.bit_offset = 0;
     s.old_style = 0;
     s.flex_extra = 0;
     s.packed = 0;

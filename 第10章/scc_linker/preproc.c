@@ -1,5 +1,8 @@
 /* Minimal C preprocessor for SCC: includes, macros, conditionals, line/file. */
 #include "scc.h"
+static int scc_pp_pack_stack[32];
+static int scc_pp_pack_sp = 0;
+static int scc_pp_pack_val = 0;
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -1389,6 +1392,32 @@ static void process_text(const char *text, FILE *out, const char *display, int d
                     while(*pr==' '||*pr=='\t') pr++;
                     if(!strncmp(pr,"once",4) && !is_idc(pr[4])){
                         once_add(display);
+                    } else if(!strncmp(pr,"pack",4) && !is_idc(pr[4])){
+                        char *q=pr+4;
+                        while(*q==' '||*q=='\t') q++;
+                        if(*q=='('){
+                            q++;
+                            while(*q==' '||*q=='\t') q++;
+                            if(*q==')'){
+                                scc_pp_pack_val=0;
+                            } else if(!strncmp(q,"push",4) && !is_idc(q[4])){
+                                q+=4; while(*q==' '||*q=='\t') q++;
+                                if(scc_pp_pack_sp<32) scc_pp_pack_stack[scc_pp_pack_sp++]=scc_pp_pack_val;
+                                if(*q==','){
+                                    q++; int pv=(int)strtol(q,&q,10);
+                                    if(pv==0||pv==1||pv==2||pv==4||pv==8||pv==16) scc_pp_pack_val=pv;
+                                }
+                            } else if(!strncmp(q,"pop",3) && !is_idc(q[3])){
+                                if(scc_pp_pack_sp>0) scc_pp_pack_val=scc_pp_pack_stack[--scc_pp_pack_sp];
+                                else scc_pp_pack_val=0;
+                            } else {
+                                int pv=(int)strtol(q,&q,10);
+                                if(pv==0||pv==1||pv==2||pv==4||pv==8||pv==16) scc_pp_pack_val=pv;
+                            }
+                        }
+                        fprintf(out,"__scc_pragma_pack_%d;\r\n",scc_pp_pack_val);
+                        /* already emitted the logical line */
+                        free(ln); logical_line += 1 + extra_lines; continue;
                     } else if(!strncmp(pr,"push_macro",10) || !strncmp(pr,"pop_macro",9)){
                         int is_push=!strncmp(pr,"push_macro",10);
                         char *q=strchr(pr,'"');

@@ -820,6 +820,12 @@ void init_lex()
 	{KW_ATOMIC,	NULL,	"_Atomic",	NULL,	NULL},
 	{KW_BOOL,	NULL,	"_Bool",	NULL,	NULL},
 	{KW_ATTRIBUTE,	NULL,	"__attribute__",	NULL,	NULL},
+	{KW_SCC_PACK_0,	NULL,	"__scc_pragma_pack_0",	NULL,	NULL},
+	{KW_SCC_PACK_1,	NULL,	"__scc_pragma_pack_1",	NULL,	NULL},
+	{KW_SCC_PACK_2,	NULL,	"__scc_pragma_pack_2",	NULL,	NULL},
+	{KW_SCC_PACK_4,	NULL,	"__scc_pragma_pack_4",	NULL,	NULL},
+	{KW_SCC_PACK_8,	NULL,	"__scc_pragma_pack_8",	NULL,	NULL},
+	{KW_SCC_PACK_16,	NULL,	"__scc_pragma_pack_16",	NULL,	NULL},
 	{0,				NULL,	NULL,	NULL,		NULL}
 	};
 

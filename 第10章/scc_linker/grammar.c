@@ -34,10 +34,31 @@ static void uneval_expr_end(const UnevalMark *m)
  *
  * <translation_unit>::={external_declaration}<TK_EOF>
  **********************************************************/
+int scc_pragma_pack;
+static void scc_pack_marker(void)
+{
+	switch (token) {
+	case KW_SCC_PACK_0: scc_pragma_pack = 0; break;
+	case KW_SCC_PACK_1: scc_pragma_pack = 1; break;
+	case KW_SCC_PACK_2: scc_pragma_pack = 2; break;
+	case KW_SCC_PACK_4: scc_pragma_pack = 4; break;
+	case KW_SCC_PACK_8: scc_pragma_pack = 8; break;
+	case KW_SCC_PACK_16: scc_pragma_pack = 16; break;
+	default: break;
+	}
+	get_token();
+	if (token == TK_SEMICOLON)
+		get_token();
+}
+
 void translation_unit()
 {
 	while(token != TK_EOF)
 	{
+		if (token >= KW_SCC_PACK_0 && token <= KW_SCC_PACK_16) {
+			scc_pack_marker();
+			continue;
+		}
 		external_declaration(SC_GLOBAL);
 	}
 }
@@ -1245,7 +1266,21 @@ void external_declaration(int l)
  **********************************************************/
 static void initializer_rec(Type *type, int c, Section *sec);
 static void initializer_string(Type *type, int c, Section *sec);
+int scc_init_bit_width, scc_init_bit_offset;
 static int try_const_expr(long long *out);
+static void init_bits_from_symbol(Symbol *m)
+{
+	if (m && m->bit_width > 0)
+	{
+		scc_init_bit_width = m->bit_width;
+		scc_init_bit_offset = m->bit_offset;
+	}
+	else
+	{
+		scc_init_bit_width = 0;
+		scc_init_bit_offset = 0;
+	}
+}
 static int try_cf_const_expr(Type *target, long long *out);
 static int decl_peek_next_token(void);
 /* Copy a global aggregate produced by a compound literal (or parenthesized
@@ -1592,6 +1627,7 @@ static void initializer_aggregate_braced(Type *root, int base, Section *sec)
 			int coff = base;
 			int bad = 0;
 			int range_done = 0;
+			Symbol *last_dm = NULL;
 			ddepth = 0;
 			while (token == TK_DOT || token == TK_OPENBR)
 			{
@@ -1610,6 +1646,7 @@ static void initializer_aggregate_braced(Type *root, int base, Section *sec)
 					m = init_find_member(&ctype, name);
 					if (!m)
 						error("没有此成员变量: %s", get_tkstr(name));
+					last_dm = m;
 					if (ddepth < INIT_MAX_DEPTH)
 						init_make_member_step(coff, m, &dsteps[ddepth]);
 					ddepth++;
@@ -1741,7 +1778,9 @@ static void initializer_aggregate_braced(Type *root, int base, Section *sec)
 					init_discard_initializer();
 				else
 				{
+					init_bits_from_symbol(last_dm);
 					initializer_rec(&ctype, coff, sec);
+					init_bits_from_symbol(NULL);
 					memcpy(cur.steps, dsteps, ddepth * sizeof(InitStep));
 					cur.depth = ddepth;
 					cur.done = 0;
@@ -1800,7 +1839,9 @@ static void initializer_aggregate_braced(Type *root, int base, Section *sec)
 			}
 			if (!handled_group)
 			{
+				init_bits_from_symbol(chosen.sym);
 				initializer_rec(&chosen.type, chosen.off, sec);
+				init_bits_from_symbol(NULL);
 				init_cursor_advance_level(&cur, L);
 			}
 		}
@@ -1870,7 +1911,9 @@ static void initializer_flat(Type *type, int c, Section *sec)
 			if (mem->init_skip) { mem = mem->next; continue; }
 			if (token == TK_OPENBR || token == TK_DOT)
 				break;
+			init_bits_from_symbol(mem);
 			initializer_flat(&mem->type, c + mem->c, sec);
+			init_bits_from_symbol(NULL);
 			if (bt == T_UNION)
 				break;
 			mem = mem->next;
@@ -1910,6 +1953,8 @@ static void initializer_anon_group(Symbol *first, int c, Section *sec)
 		copy->type = m->type;
 		copy->c = m->c - base;
 		copy->init_skip = m->init_skip;
+		copy->bit_width = m->bit_width;
+		copy->bit_offset = m->bit_offset;
 		tail->next = copy;
 		tail = copy;
 	}
@@ -2219,9 +2264,38 @@ static void skip_type_qualifiers()
 	}
 }
 
+static int enum_tag_names[8192], enum_tag_unsigned[8192], enum_tag_count;
+static int enum_tag_lookup(int tag)
+{
+	int i;
+	for (i = 0; i < enum_tag_count; i++)
+		if (enum_tag_names[i] == tag)
+			return enum_tag_unsigned[i];
+	return 0;
+}
+static void enum_tag_record(int tag, int is_unsigned)
+{
+	int i;
+	if (!tag)
+		return;
+	for (i = 0; i < enum_tag_count; i++)
+		if (enum_tag_names[i] == tag)
+		{
+			enum_tag_unsigned[i] = is_unsigned;
+			return;
+		}
+	if (enum_tag_count < 8192)
+	{
+		enum_tag_names[enum_tag_count] = tag;
+		enum_tag_unsigned[enum_tag_count] = is_unsigned;
+		enum_tag_count++;
+	}
+}
+
 static void enum_specifier(Type *out)
 {
-	int tag, name, val, sign, nval;
+	int tag = 0, name, val, sign, nval;
+	int any_neg = 0, nenum = 0;
 	Symbol *s;
 	out->t = T_INT;
 	out->ref = NULL;
@@ -2230,7 +2304,6 @@ static void enum_specifier(Type *out)
 	if (token >= TK_IDENT)
 	{
 		tag = token;
-		(void)tag;
 		get_token();
 	}
 	if (token == TK_BEGIN)
@@ -2273,6 +2346,9 @@ static void enum_specifier(Type *out)
 				val = nval;
 			}
 			sym_push(name, &int_type, SC_GLOBAL, val);
+			if (val < 0)
+				any_neg = 1;
+			nenum++;
 			val++;
 			if (token == TK_COMMA)
 			{
@@ -2284,7 +2360,12 @@ static void enum_specifier(Type *out)
 				break;
 		}
 		skip(TK_END);
+		if (nenum > 0 && !any_neg)
+			out->t = T_INT | T_QUNSIGNED;
+		enum_tag_record(tag, (out->t & T_QUNSIGNED) != 0);
 	}
+	else if (tag && enum_tag_lookup(tag))
+		out->t = T_INT | T_QUNSIGNED;
 }
 
 static int token_starts_type_name(int t)
@@ -2718,7 +2799,7 @@ static void relayout_struct_type(Type *type)
 {
 	Symbol *s = type ? type->ref : NULL;
 	Symbol *m;
-	int maxalign = 1, offset = 0, maxsize = 0;
+	int maxalign = 1, offset = 0, maxsize = 0, bitpos = 0;
 	int is_union = type && ((type->t & T_BTYPE) == T_UNION);
 	if (!s)
 		return;
@@ -2734,6 +2815,33 @@ static void relayout_struct_type(Type *type)
 			align = 1;
 		if (align > maxalign)
 			maxalign = align;
+		if (m->bit_width > 0 && size > 0)
+		{
+			if (is_union)
+			{
+				m->c = 0;
+				m->bit_offset = 0;
+				if (size > maxsize)
+					maxsize = size;
+			}
+			else
+			{
+				int abs_bit;
+				if (!s->packed)
+				{
+					int unit_bits = size * 8;
+					int unit_start = (bitpos / unit_bits) * unit_bits;
+					if (bitpos + m->bit_width > unit_start + unit_bits)
+						bitpos = unit_start + unit_bits;
+				}
+				abs_bit = bitpos;
+				m->c = abs_bit / 8;
+				m->bit_offset = abs_bit % 8;
+				bitpos += m->bit_width;
+				offset = (bitpos + 7) / 8;
+			}
+			continue;
+		}
 		if (is_union)
 		{
 			m->c = 0;
@@ -2742,13 +2850,14 @@ static void relayout_struct_type(Type *type)
 		}
 		else
 		{
-			offset = calc_align(offset, align);
+			offset = calc_align((bitpos + 7) / 8, align);
 			m->c = offset;
 			offset += size;
+			bitpos = offset * 8;
 		}
 	}
 	s->r = maxalign;
-	s->c = calc_align(is_union ? maxsize : offset, maxalign);
+	s->c = calc_align(is_union ? maxsize : (bitpos + 7) / 8, maxalign);
 }
 
 static void apply_struct_alignment(Symbol *s, int align)
@@ -2853,7 +2962,7 @@ void struct_specifier(Type *type)
  **********************************************************/
 void struct_declaration_list(Type *type)
 {
-	int maxalign, offset;
+	int maxalign, offset, bitpos;
 	int old_union = struct_decl_is_union;
 	int old_maxsize = struct_decl_maxsize;
 	int old_packed = struct_decl_is_packed;
@@ -2866,15 +2975,18 @@ void struct_declaration_list(Type *type)
 	get_token();
 	maxalign = 1;
 	offset = 0;
+	bitpos = 0;
 	my_union = ((type->t & T_BTYPE) == T_UNION);
 	struct_decl_is_union = my_union;
 	struct_decl_maxsize = 0;
+	if (s && scc_pragma_pack == 1)
+		s->packed = 1;
 	struct_decl_is_packed = (s && s->packed);
 	s->next = NULL;
 	ps = &s->next;
 	while (token != TK_END && token != TK_EOF)
 	{
-		struct_declaration(&maxalign, &offset, &ps);
+		struct_declaration(&maxalign, &offset, &bitpos, &ps);
 	}
 	skip(TK_END);
 	syntax_level--;
@@ -2882,7 +2994,7 @@ void struct_declaration_list(Type *type)
 	if (my_union)
 		s->c = calc_align(struct_decl_maxsize, maxalign);
 	else
-		s->c = calc_align(offset, maxalign);
+		s->c = calc_align((bitpos + 7) / 8, maxalign);
 	s->r = maxalign;
 	struct_decl_is_union = old_union;
 	struct_decl_maxsize = old_maxsize;
@@ -2904,7 +3016,7 @@ static long long parse_bitfield_width(void)
 /***********************************************************
  * 功能:		解析结构/联合成员声明
  **********************************************************/
-void struct_declaration(int *maxalign,int *offset,Symbol ***ps)
+void struct_declaration(int *maxalign,int *offset,int *bitpos,Symbol ***ps)
 {
 	int v, size, align, force_align, here_off, base_off;
 	Symbol *ss, *cs, *copy;
@@ -2932,9 +3044,10 @@ void struct_declaration(int *maxalign,int *offset,Symbol ***ps)
 		}
 		else
 		{
-			*offset = calc_align(*offset, align);
+			*offset = calc_align((*bitpos + 7) / 8, align);
 			base_off = *offset;
 			*offset += size;
+			*bitpos = *offset * 8;
 		}
 		{
 			int first_child = 1;
@@ -2949,6 +3062,7 @@ void struct_declaration(int *maxalign,int *offset,Symbol ***ps)
 				copy->anon_group = gid;
 				copy->anon_group_union = group_union;
 				copy->bit_width = cs->bit_width;
+				copy->bit_offset = cs->bit_offset;
 				**ps = copy;
 				*ps = &copy->next;
 				first_child = 0;
@@ -2982,7 +3096,87 @@ void struct_declaration(int *maxalign,int *offset,Symbol ***ps)
 				bit_width = parse_bitfield_width();
 			}
 		}
-		if (!(is_bitfield && v == 0))
+		if (is_bitfield)
+		{
+			int req_align = 0;
+			size = type_size(&type1, &align);
+			if (force_align & ALIGN_SET)
+				req_align = force_align & ~ALIGN_SET;
+			else if (type1.align > 0)
+				req_align = type1.align;
+			if (struct_decl_is_packed)
+				align = 1;
+			else if (req_align > 0)
+				align = req_align;
+			if (align < 1)
+				align = 1;
+			if (align > *maxalign)
+				*maxalign = align;
+			if (struct_decl_is_union)
+			{
+				here_off = 0;
+				if (size > struct_decl_maxsize)
+					struct_decl_maxsize = size;
+				if (v != 0)
+				{
+					ss = sym_push(v | SC_MEMBER, &type1, 0, here_off);
+					if (bit_width > 0 && bit_width <= 64)
+					{
+						ss->bit_width = (int)bit_width;
+						ss->bit_offset = 0;
+					}
+					**ps = ss;
+					*ps = &ss->next;
+				}
+			}
+			else if (bit_width == 0)
+			{
+				/* Zero-width unnamed bit-field advances to the next unit. */
+				if (size > 0)
+					*bitpos = calc_align(*bitpos, size * 8);
+				*offset = (*bitpos + 7) / 8;
+			}
+			else
+			{
+				int abs_bit;
+				if (!struct_decl_is_packed)
+				{
+					if (req_align > 0)
+					{
+						*bitpos = calc_align(*bitpos, req_align * 8);
+						if (req_align > *maxalign)
+							*maxalign = req_align;
+					}
+					if (size > 0)
+					{
+						int unit_bits = size * 8;
+						int unit_start = (*bitpos / unit_bits) * unit_bits;
+						if (*bitpos + (int)bit_width > unit_start + unit_bits)
+							*bitpos = unit_start + unit_bits;
+					}
+				}
+				else if (req_align > 1)
+				{
+					*bitpos = calc_align(*bitpos, 8);
+				}
+				abs_bit = *bitpos;
+				here_off = abs_bit / 8;
+				*bitpos += (int)bit_width;
+				*offset = (*bitpos + 7) / 8;
+				if (v != 0)
+				{
+					ss = sym_push(v | SC_MEMBER, &type1, 0, here_off);
+					if (bit_width > 0 && bit_width <= 64)
+					{
+						ss->bit_width = (int)bit_width;
+						ss->bit_offset = abs_bit % 8;
+					}
+					**ps = ss;
+					*ps = &ss->next;
+				}
+			}
+		}
+		else
 		{
 			size = type_size(&type1, &align);
 			if ((type1.t & T_ARRAY) && type1.ref && type1.ref->c < 0)
@@ -3003,13 +3197,12 @@ void struct_declaration(int *maxalign,int *offset,Symbol ***ps)
 			}
 			else
 			{
-				*offset = calc_align(*offset, align);
+				*offset = calc_align((*bitpos + 7) / 8, align);
 				here_off = *offset;
 				*offset += size;
+				*bitpos = *offset * 8;
 			}
 			ss = sym_push(v | SC_MEMBER, &type1, 0, here_off);
-			if (is_bitfield && bit_width > 0 && bit_width <= 64)
-				ss->bit_width = (int)bit_width;
 			**ps = ss;
 			*ps = &ss->next;
 		}
@@ -4933,6 +5126,10 @@ int is_type_specifier(int v)
  **********************************************************/
 void statement(int *bsym, int *csym)
 {
+	if (token >= KW_SCC_PACK_0 && token <= KW_SCC_PACK_16) {
+		scc_pack_marker();
+		return;
+	}
 	switch(token)
 	{
 	case TK_BEGIN:
@@ -6065,6 +6262,7 @@ void postfix_expression()
             /* 变换类型为成员变量数据类型 */
             optop->type = s->type;
             optop->bit_width = s->bit_width;
+            optop->bit_offset = s->bit_offset;
             /* 数组变量不能充当左值 */
             if (!(optop->type.t & T_ARRAY)) 
 			{
@@ -6710,6 +6908,7 @@ void primary_expression()
 		r = s->r;
 		operand_push(&s->type, r, s->c);
 		optop->bit_width = s->bit_width;
+		optop->bit_offset = s->bit_offset;
         /* 符号引用，操作数必须记录符号地址 */		
         if (optop->r & SC_SYM) 
 		{   

@@ -18,6 +18,7 @@ void operand_push(Type *type, int r, long long value)
     optop->value = value;
     optop->slot = 0;
     optop->bit_width = 0;
+    optop->bit_offset = 0;
 #ifdef SCC_TARGET_MACHO
     macho_capture_operand(optop);
 #endif
@@ -71,6 +72,7 @@ void operand_assign(Operand *opd, int t, int r, long long value)
 	opd->value = value;	
     opd->slot = 0;
     opd->bit_width = 0;
+    opd->bit_offset = 0;
 #ifdef SCC_TARGET_MACHO
     macho_capture_operand(opd);
 #endif

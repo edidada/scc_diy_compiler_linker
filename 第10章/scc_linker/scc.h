@@ -146,6 +146,12 @@ enum e_TokenCode
 	KW_ATOMIC,		// _Atomic关键字
 	KW_BOOL,		// _Bool关键字
 	KW_ATTRIBUTE,		// GNU __attribute__关键字
+	KW_SCC_PACK_0,		// 内部：#pragma pack 状态
+	KW_SCC_PACK_1,
+	KW_SCC_PACK_2,
+	KW_SCC_PACK_4,
+	KW_SCC_PACK_8,
+	KW_SCC_PACK_16,
 
 	/* 标识符 */
 	TK_IDENT
@@ -266,6 +272,7 @@ typedef struct Symbol
     int anon_group;             // 匿名结构体/联合体展开成员的分组编号，0 表示普通成员
     int anon_group_union;       // 该匿名分组成员是否来自 union
     int bit_width;              // 位域宽度，0 表示普通成员
+    int bit_offset;             // 位域在首字节内的起始位偏移
     int old_style;              // K&R 旧式函数定义中尚未给出类型声明的形参
     int flex_extra;             // 结构体灵活数组成员初始化时额外分配的对象存储字节数
     int packed;                 // 结构体/联合体带 __attribute__((packed))
@@ -361,7 +368,7 @@ void init_declarator_list(int l,Type *btype);
 void initializer(Type *type, int c, struct Section *sec);
 void struct_specifier(Type *type);
 void struct_declaration_list(Type *type);
-void struct_declaration(int *maxalign,int *offset,Symbol ***ps);
+void struct_declaration(int *maxalign,int *offset,int *bitpos,Symbol ***ps);
 void declarator(Type *type, int *v,int *force_align);
 void abstract_declarator(Type *type);
 void function_calling_convention (int *fc);
@@ -564,6 +571,7 @@ typedef struct Operand
     struct Symbol *sym;     // 符号，适用于(SC_SYM | SC_GLOBAL)
     int slot;               // Mach-O 后端临时槽位编号
     int bit_width;          // 表达式为位域时的位宽，0 表示非位域
+    int bit_offset;         // 位域在首字节内的起始位偏移
 } Operand;
 
 void operand_push(Type *type, int r, long long value);
@@ -638,6 +646,7 @@ void gen_prolog(Type *func_type);
 void gen_epilog();
 Type *pointed_type(Type *t);
 void init_variable(Type *type, Section *sec, int c, int v);
+extern int scc_init_bit_width, scc_init_bit_offset;
 Section * allocate_storage(Type *type,int r, int has_init, int v, int *addr);
 /***********************gencodes.h end*********************/
 
