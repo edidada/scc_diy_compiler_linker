@@ -718,6 +718,9 @@ void init_lex()
 	{KW_DEFAULT,	NULL,		"default",	NULL,	NULL},
 	{KW_GENERIC,	NULL,		"_Generic",	NULL,	NULL},
 	{KW_STATIC_ASSERT,	NULL,	"_Static_assert",	NULL,	NULL},
+	{KW_TYPEOF,	NULL,	"typeof",	NULL,	NULL},
+	{KW_TYPEOF_ALT,	NULL,	"__typeof__",	NULL,	NULL},
+	{KW_TYPEOF_ALT2,	NULL,	"__typeof",	NULL,	NULL},
 	{0,				NULL,	NULL,	NULL,		NULL}
 	};
 

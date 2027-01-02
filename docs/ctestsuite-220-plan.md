@@ -42,6 +42,7 @@
 - M7/M8 声明补充（C11 `_Static_assert` 关键字与文件/块作用域静态断言声明，常量表达式求值失败时拒绝，复杂类型表达式平衡消费且不产生运行时符号）：c-testsuite 保持 `220/220`；`tests/scc_suite` 41→43；TinyCC tests2 `96→98/150`（`149_parameter_qualifiers.c`、`150_return_qualifiers.c` 通过）；wacc 101/101；多套件合计 `458/512→462/514`；PE `run_scc_suite.sh` 51/55→53/57（4 项既有 PE 限制不变）。
 - `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 53/57 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
 - M6 词法与预处理补充（UTF-8 扩展标识符：预处理 token 切分将非 ASCII 字节视为标识符组成并在重扫输出中保持原字节序列，词法层支持 UTF-8 标识符及含 UTF-8 名称的对象/函数宏）：c-testsuite 保持 `220/220`；`tests/scc_suite` 43→44；TinyCC tests2 `98→99/150`（`83_utf8_in_identifiers.c` 通过）；wacc 101/101；多套件合计 `462/514→464/515`；PE `run_scc_suite.sh` 53/57→54/58（4 项既有 PE 限制不变）。
+- M7/M8 类型与声明补充（`typeof`/`__typeof__` 类型区分符、不完整数组暂定定义存储、typedef 数组描述符独立克隆与各声明长度分别推断、不完整数组类型复合字面量长度推断与数组左值退化）：c-testsuite 保持 `220/220`；`tests/scc_suite` 44→45；TinyCC tests2 `99→100/150`（`39_typedef.c` 通过）；wacc 101/101；多套件合计 `464/515→466/516`；PE `run_scc_suite.sh` 54/58→55/59（4 项既有 PE 限制不变）。
 
 ## 里程碑
 
@@ -69,6 +70,7 @@
 - [x] 复合字面量 `(type){...}`：支持全局静态初始化与函数内局部自动存储，00149/00150 通过。
 - [x] C11 `_Generic` 泛型选择：按控制表达式左值转换/数组与函数退化后的类型匹配关联类型或 `default`，保留指针层级 const 与有符号/无符号字符类型区分，支持 typedef 函数指针与 `long`/`long long` 字面量及算术提升（00219 通过）。
 - [x] C11 `_Static_assert` 声明：文件/块作用域解析，常量表达式可求值时校验真假，含 `_Generic`/`__builtin_types_compatible_p`/`__typeof__` 的合法类型表达式按括号平衡接受且不产生运行时代码（TinyCC 149/150）。
+- [x] `typeof`/`__typeof__` 类型区分符：支持 `typeof(type-name)` 与 `typeof(expression)`（保留顶层限定符、数组与函数类型），typedef 数组声明分别推断长度，不完整数组暂定定义保留声明类型供 `typeof` 使用，数组复合字面量推断长度并按地址退化（TinyCC `39_typedef.c` 通过）。
 - [x] `sizeof(expr)`、`sizeof(type)`、`sizeof` 数组退化规则。
 - [x] 数组声明符维度支持 `&&`/`||`/`?:` 常量表达式折叠，并支持最小 VLA 声明解析（00207）。
 - 验收：当前 `FAIL_COMPILE` 中声明/类型类用例全部消除。

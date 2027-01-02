@@ -10,21 +10,30 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，M6 UTF-8 扩展标识符轮后）：
+当前基线（macos 分支，M7/M8 typeof 与不完整数组轮后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 44 | 44 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 45 | 45 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 99 | 29 | 9 | 13 | 3 |
+| `tinycc/tests/tests2` | 150 | 100 | 28 | 9 | 13 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| **合计** | **515** | **464** | **29** | **9** | **13** | **3** |
+| **合计** | **516** | **466** | **28** | **9** | **13** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
-- tinycc/tests2：输出不匹配（13，剩余为 `cleanup`/构造器/backtrace/VLA 重用/位域提升等真实差异）、缺少类型区分符（8：`inline`/`_Alignas`/`_Atomic`/`typeof`/`__thread` 等 C11/GNU 声明）、链接失败（9，其中 7 项为缺 `main` 的负向/驱动类用例）、缺少标识符或常量（4）、未声明 `'n'`（2，VLA 参数作用域/类型）、`asm`/`__asm__` 未声明（2）、缺少分号（2）、其余编译/类型错误若干（含 `__FUNCTION__`、computed goto/label、别名、复合字面量、`typeof_unqual` 等）。
+- tinycc/tests2：输出不匹配（13，剩余为 `cleanup`/构造器/backtrace/VLA 重用/位域提升等真实差异）、缺少类型区分符（8：`inline`/`_Alignas`/`_Atomic`/`__thread` 等 C11/GNU 声明）、链接失败（9，其中 7 项为缺 `main` 的负向/驱动类用例）、缺少标识符或常量（4）、未声明 `'n'`（2，VLA 参数作用域/类型）、`asm`/`__asm__` 未声明（2）、缺少分号（2）、其余编译/类型错误若干（含 `__FUNCTION__`、computed goto/label、别名、复合字面量、`typeof_unqual` 等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
+
+本轮修复（M7/M8 类型与声明：`typeof`、不完整数组与 typedef 数组复合字面量）：
+
+- 新增 `typeof`/`__typeof__`/`__typeof` 关键字与类型区分符解析，支持 `typeof(type-name)` 与 `typeof(expression)`，保留顶层 `const`/`volatile`/`restrict` 以及数组、函数类型。
+- 修正不完整数组暂定定义（`int tints[];`）的存储分配：后端按单个元素保留存储，同时保留声明中的不完整数组类型供后续 `typeof` 使用。
+- 为 typedef/表达式引用数组引入独立数组描述符克隆，避免多个声明共享同一长度槽位；`t t3 = {1,2,3}, t4 = {4,5,6,7}` 以及 `typeof(tints) t5/t6` 分别推断长度。
+- 数组复合字面量 `(t){...}` 在分配前从初始化器推断未知数组长度，并修正数组复合字面量结果按地址退化（不再作为标量左值加载首元素）。
+- 新增回归 `tests/scc_suite/advanced/30_typeof_incomplete_arrays.c`，覆盖 `typeof`/`__typeof__` 数组与函数指针声明、不完整数组暂定定义、数组 typedef 多次声明独立长度、数组复合字面量长度推断/退化；PE 分支保持编译/链接冒烟。
+- 影响：c-testsuite 保持 220/220；`tests/scc_suite` 44→45；TinyCC tests2 99→100（`39_typedef.c` 通过）；wacc 101/101；多套件合计 464/515→466/516；PE `run_scc_suite.sh` 54/58→55/59（4 项既有 PE 限制不变）。
 
 本轮修复（M6 词法与预处理：UTF-8 扩展标识符）：
 

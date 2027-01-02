@@ -1781,10 +1781,17 @@ Section *allocate_storage(Type *type, int r, int has_init, int v, int *addr)
     size = type_size(type, &align);
 
     if (size < 0) {
-        if (type->t & T_ARRAY && (type->ref->type.t & T_BTYPE) == T_CHAR) {
-            type->ref->c = strlen((char *)tkstr.data) + 1;
+        if ((type->t & T_ARRAY) && type->ref &&
+            (type->ref->type.t & T_BTYPE) == T_CHAR) {
+            type->ref->c = (int)strlen((char *)tkstr.data) + 1;
             size = type_size(type, &align);
-        } else {
+        }
+        if (size < 0 && (type->t & T_ARRAY) && type->ref && type->ref->c < 0) {
+            /* File-scope tentative definition with incomplete array type
+               reserves one element while preserving the declared type for typeof. */
+            size = type_size(&type->ref->type, &align);
+        }
+        if (size < 0) {
             error("类型尺寸未知");
         }
     }

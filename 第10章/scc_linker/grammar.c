@@ -218,6 +218,20 @@ static int infer_paren_is_aggregate(int i, int n)
 	return 0;
 }
 
+static void make_unique_array_ref(Type *type)
+{
+	Symbol *an;
+	Type elem;
+	int r, c;
+	if (!type || !(type->t & T_ARRAY) || !type->ref)
+		return;
+	elem = type->ref->type;
+	r = type->ref->r;
+	c = type->ref->c;
+	an = sym_push(SC_ANOM, &elem, r, c);
+	type->ref = an;
+}
+
 static int infer_array_len(Type *type)
 {
 	int n, i, t;
@@ -567,7 +581,9 @@ void external_declaration(int l)
 					get_token();
 					if ((type.t & T_ARRAY) && type.ref && type.ref->c < 0)
 					{
-						int inferred = infer_array_len(&type);
+						int inferred;
+						make_unique_array_ref(&type);
+						inferred = infer_array_len(&type);
 						if (inferred >= 0)
 							type.ref->c = inferred;
 					}
@@ -1650,6 +1666,53 @@ static void enum_specifier(Type *out)
 	}
 }
 
+static int token_starts_type_name(int t)
+{
+	if (t == KW_CONST || t == KW_VOLATILE || t == KW_RESTRICT ||
+	    t == KW_SIGNED || t == KW_UNSIGNED || t == KW_LONG ||
+	    t == KW_SHORT || t == KW_INT || t == KW_CHAR || t == KW_VOID ||
+	    t == KW_FLOAT || t == KW_DOUBLE || t == KW_STRUCT || t == KW_UNION ||
+	    t == KW_ENUM || t == KW_TYPEOF || t == KW_TYPEOF_ALT || t == KW_TYPEOF_ALT2)
+		return 1;
+	if (t >= TK_IDENT && token_is_typedef(t))
+		return 1;
+	return 0;
+}
+
+/* typeof(type-name) / typeof(expression); expression result is consumed
+ * like sizeof does, preserving top-level qualifiers and array type. */
+static void typeof_specifier(Type *out, int outer_qual)
+{
+	Type inner;
+	int tq = 0;
+	get_token(); /* typeof */
+	skip(TK_OPENPA);
+	if (token_starts_type_name(token))
+	{
+		type_specifier(&inner);
+		if (token != TK_CLOSEPA)
+			abstract_declarator(&inner);
+		skip(TK_CLOSEPA);
+	}
+	else
+	{
+		expression();
+		inner = optop->type;
+		operand_pop();
+		skip(TK_CLOSEPA);
+	}
+	while (token == KW_CONST || token == KW_VOLATILE || token == KW_RESTRICT)
+	{
+		if (token == KW_CONST) tq |= T_QCONST;
+		else if (token == KW_VOLATILE) tq |= T_QVOLATILE;
+		else tq |= T_QRESTRICT;
+		syntax_state = SNTX_SP;
+		get_token();
+	}
+	*out = inner;
+	out->t |= tq | outer_qual;
+}
+
 int type_specifier(Type *type)
 {
 	int base = 0, saw = 0, is_long = 0;
@@ -1731,6 +1794,12 @@ int type_specifier(Type *type)
 			syntax_state = SNTX_SP;
 			get_token();
 			continue;
+		}
+		if ((token == KW_TYPEOF || token == KW_TYPEOF_ALT || token == KW_TYPEOF_ALT2) && !saw)
+		{
+			typeof_specifier(&type1, qual);
+			*type = type1;
+			return 1;
 		}
 		if ((token == KW_STRUCT || token == KW_UNION) && !saw)
 		{
@@ -2402,7 +2471,7 @@ static int decl_token_starts_type(int t)
 	    t == KW_SIGNED || t == KW_UNSIGNED || t == KW_LONG ||
 	    t == KW_INT || t == KW_SHORT || t == KW_CHAR || t == KW_VOID ||
 	    t == KW_FLOAT || t == KW_DOUBLE ||
-	    t == KW_STRUCT || t == KW_UNION || t == KW_ENUM)
+	    t == KW_STRUCT || t == KW_UNION || t == KW_ENUM || t == KW_TYPEOF || t == KW_TYPEOF_ALT || t == KW_TYPEOF_ALT2)
 		return 1;
 	if (t >= TK_IDENT && token_is_typedef(t))
 		return 1;
@@ -3026,6 +3095,9 @@ int is_type_specifier(int v)
 	case KW_VOLATILE:
 	case KW_RESTRICT:
 	case KW_STATIC_ASSERT:
+	case KW_TYPEOF:
+	case KW_TYPEOF_ALT:
+	case KW_TYPEOF_ALT2:
 		return 1;
 	default:
 		break;
@@ -4178,6 +4250,16 @@ void primary_expression()
 				/* C99 compound literal: (type){ initializer-list } */
 				int caddr, calign, csize;
 				Section *csec;
+				if ((ct.t & T_ARRAY) && ct.ref && ct.ref->c < 0)
+				{
+					int inferred;
+					make_unique_array_ref(&ct);
+					inferred = infer_array_len(&ct);
+					if (inferred >= 0)
+						ct.ref->c = inferred;
+				}
+				{
+					int clval = (ct.t & T_ARRAY) ? 0 : SC_LVAL;
 				if (global_init_depth > 0)
 				{
 					csec = allocate_storage(&ct, SC_GLOBAL, 1, 0, &caddr);
@@ -4185,14 +4267,16 @@ void primary_expression()
 					initializer(&ct, caddr, csec);
 					/* allocate_storage left a global symbol operand at optop */
 					optop->type = ct;
-					optop->r = (optop->r & ~SC_VALMASK) | SC_GLOBAL | SC_SYM | SC_LVAL;
+					optop->r = (optop->r & ~(SC_VALMASK | SC_LVAL)) | SC_GLOBAL | SC_SYM | clval;
 				}
 				else
 				{
 					allocate_storage(&ct, SC_LOCAL, 0, 0, &caddr);
 					(void)type_size(&ct, &calign);
 					initializer(&ct, caddr, NULL);
-					operand_push(&ct, SC_LOCAL | SC_LVAL, caddr);
+					/* Arrays decay to their address (rvalue pointer); aggregates stay lvalues. */
+					operand_push(&ct, SC_LOCAL | clval, caddr);
+				}
 				}
 				(void)csize;
 			}

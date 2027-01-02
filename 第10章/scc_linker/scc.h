@@ -133,6 +133,9 @@ enum e_TokenCode
 	KW_DEFAULT,
 	KW_GENERIC,		// _Generic关键字
 	KW_STATIC_ASSERT,	// _Static_assert关键字
+	KW_TYPEOF,		// typeof关键字
+	KW_TYPEOF_ALT,		// __typeof__关键字
+	KW_TYPEOF_ALT2,	// __typeof关键字
 
 	/* 标识符 */
 	TK_IDENT
