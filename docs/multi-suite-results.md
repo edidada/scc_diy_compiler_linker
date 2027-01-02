@@ -10,23 +10,29 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，M6 宽字符与字符串拼接轮后）：
+当前基线（macos 分支，M8 GNU 省略中间操作数条件表达式轮后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 50 | 50 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 51 | 51 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
 | `tinycc/tests/tests2` | 150 | 101 | 24 | 13 | 12 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| `chibicc/test` | 41 | 19 | 7 | 3 | 12 | 0 |
-| **合计** | **562** | **491** | **31** | **16** | **24** | **3** |
+| `chibicc/test` | 41 | 20 | 6 | 3 | 12 | 0 |
+| **合计** | **563** | **493** | **30** | **16** | **24** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
 - tinycc/tests2：输出不匹配（12，剩余为 `cleanup`/构造器/backtrace/VLA 重用/浮点字面量等真实差异）、链接失败（13，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、缺少标识符或常量（4）、无效类型标识符（4，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、未声明 `'n'`（2，VLA 参数作用域/类型）、其余编译/类型错误若干（含 `__FUNCTION__`、`size_t`、computed goto/label、复合字面量等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
-- chibicc/test：41 项通过 19 项（新增 `string.c`、`unicode.c`）；编译失败 7（GNU `?:` 省略中间值、`asm`、`__va_area__`、复合字面量常量初始化、`# 200` 行标记等），链接失败 3（`alloca`、原子符号、common 重复定义），运行失败 12（`_Alignas` 对齐、属性、位域布局、`_Bool` 语义、`typeof`/类型提升差异、语句表达式 `sizeof` 副作用、VLA、可变参数、TLS 行为等）。
+- chibicc/test：41 项通过 20 项（新增 `arith.c`）；编译失败 6（`asm`、`__va_area__`、全局常量初始化、`# 200` 行标记、typedef 名与标签同名等），链接失败 3（`alloca`、原子符号、common 重复定义），运行失败 12（`_Alignas` 对齐、属性、位域布局、`_Bool` 语义、`typeof`/类型提升差异、语句表达式 `sizeof` 副作用、VLA、可变参数、TLS 行为等）。
+
+本轮修复（M8 控制流与运算符：GNU 省略中间操作数的条件表达式 `a ?: b`）：
+
+- `conditional_expression()` 在解析 `?` 后先为条件值分配局部临时槽并保存，再执行条件跳转；若 `?` 后紧跟 `:`，真分支直接复用已保存的条件值并沿用条件类型（含数组/函数退化），假分支仍按普通条件表达式解析、类型合并与强制转换，保证条件表达式只求值一次。
+- 新增回归 `tests/scc_suite/advanced/36_gnu_ternary_elided.c`，覆盖真/假分支选择、带副作用表达式仅求值一次、整数与指针/字符串结果、结果类型 `sizeof`；ELF/PE 编译链接均通过。
+- 影响：c-testsuite 保持 `220/220`；`tests/scc_suite` `50→51`；TinyCC tests2 保持 `101/150`；wacc `101/101`；chibicc `19→20/41`（`arith.c` 通过，编译失败 `7→6`）；多套件合计 `491/562→493/563`；PE `run_scc_suite.sh` 由 60/64 提升到 61/65（4 项既有 PE 限制不变）。
 
 本轮修复（M6 词法与预处理：宽字符/多编码字符串字面量与相邻字符串拼接）：
 

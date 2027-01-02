@@ -45,6 +45,7 @@
 - M7/M8 类型与声明补充（`typeof`/`__typeof__` 类型区分符、不完整数组暂定定义存储、typedef 数组描述符独立克隆与各声明长度分别推断、不完整数组类型复合字面量长度推断与数组左值退化）：c-testsuite 保持 `220/220`；`tests/scc_suite` 44→45；TinyCC tests2 `99→100/150`（`39_typedef.c` 通过）；wacc 101/101；多套件合计 `464/515→466/516`；PE `run_scc_suite.sh` 54/58→55/59（4 项既有 PE 限制不变）。
 
 - M6 预处理器与标准头补充（动态 `__DATE__`/`__TIME__`/`__TIMESTAMP__`/`__BASE_FILE__`、C23 `__VA_OPT__`、GNU `, ## __VA_ARGS__` 空实参、字符串化空白传递、`stdalign.h`/`stdnoreturn.h` 与 `stdbool.h` `_Bool` 映射）后：c-testsuite 保持 `220/220`；`tests/scc_suite` 46→47；chibicc `8→11/41`（`macro.c`、`pragma-once.c`、`stdhdr.c` 通过）；TinyCC tests2 保持 100/150，wacc 101/101，多套件合计 `475/558→479/559`；PE `run_scc_suite.sh` 56/60→57/61（4 项既有 PE 限制不变）。
+- M8 条件运算符补充（GNU 省略中间操作数的 `a ?: b`，条件值保存到临时槽仅求值一次，复用条件类型参与真/假分支类型合并）后：c-testsuite 保持 `220/220`；`tests/scc_suite` `50→51`；TinyCC tests2 保持 `101/150`；wacc `101/101`；chibicc `19→20/41`（`arith.c` 通过）；多套件合计 `491/562→493/563`；PE `run_scc_suite.sh` `60/64→61/65`（4 项既有 PE 限制不变）。
 - M7/M8 声明说明符与类型内建补充（`inline`/`_Noreturn`/`_Thread_local`/`auto`/`register`/`_Atomic`/`_Alignof`/`_Alignas` 语法、C89 隐式 `int`、GNU `(...)` 原型、`__builtin_offsetof`、`__builtin_types_compatible_p`）后：c-testsuite 保持 `220/220`；`tests/scc_suite` 47→48；chibicc `11→17/41`（`builtin.c`、`compat.c`、`const.c`、`extern.c`、`offsetof.c`、`typedef.c` 通过）；TinyCC tests2 保持 100/150，wacc 101/101，多套件合计 `479/559→486/560`；PE `run_scc_suite.sh` 57/61→58/62（4 项既有 PE 限制不变）。
 
 ## 里程碑

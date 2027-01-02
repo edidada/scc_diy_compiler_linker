@@ -3687,23 +3687,39 @@ static void cond_common_type(Type *in1, int bw1, Type *in2, int bw2, Type *out)
  **********************************************************/
 void conditional_expression()
 {
-    Type t1, t2, result;
-    int jfalse, jend, jtrue, addr1, addr;
-    int bw1, bw2;
+    Type t1, t2, result, t0;
+    int jfalse, jend, jtrue, addr1, addr, addr0;
+    int bw1, bw2, bw0;
     logical_or_expression();
     if (token != TK_QUESTION)
         return;
-    jfalse = gen_jcc(0);
-    get_token();
-    expression();
-    t1 = optop->type;
-    bw1 = optop->bit_width;
-    cond_decay_type(&t1, &t1);
-    allocate_storage(&t1, SC_LOCAL, 0, 0, &addr1);
-    operand_push(&t1, SC_LOCAL | SC_LVAL, addr1);
+    /* 保存条件值：GNU 省略中间操作数 `a ?: b` 需要复用该值。 */
+    t0 = optop->type;
+    bw0 = optop->bit_width;
+    cond_decay_type(&t0, &t0);
+    allocate_storage(&t0, SC_LOCAL, 0, 0, &addr0);
+    operand_push(&t0, SC_LOCAL | SC_LVAL, addr0);
     operand_swap();
     store0_1();
     operand_pop();
+    operand_push(&t0, SC_LOCAL | SC_LVAL, addr0);
+    jfalse = gen_jcc(0);
+    get_token();
+    if (token == TK_COLON) {
+        t1 = t0;
+        bw1 = bw0;
+        addr1 = addr0;
+    } else {
+        expression();
+        t1 = optop->type;
+        bw1 = optop->bit_width;
+        cond_decay_type(&t1, &t1);
+        allocate_storage(&t1, SC_LOCAL, 0, 0, &addr1);
+        operand_push(&t1, SC_LOCAL | SC_LVAL, addr1);
+        operand_swap();
+        store0_1();
+        operand_pop();
+    }
     jtrue = gen_jmpforward(0);
     backpatch(jfalse, ind);
     skip(TK_COLON);
