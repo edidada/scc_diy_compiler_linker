@@ -1120,6 +1120,16 @@ static const char *builtin_header(const char *name){
         "#define __atomic_signal_fence(order) ((void)(order))\n"
         "#define __atomic_thread_fence(order) ((void)(order))\n"
         "#endif\n";
+    if(!strcmp(name,"windows.h")) return
+        "#ifndef __SCC_WINDOWS_H\n#define __SCC_WINDOWS_H\n"
+        "typedef void *PVOID;\ntypedef void *LPVOID;\ntypedef unsigned long ULONG_PTR;\n"
+        "static PVOID __scc_InterlockedExchangePointer(PVOID volatile *t, PVOID v) { PVOID o = *t; *t = v; return o; }\n"
+        "static PVOID __scc_InterlockedCompareExchangePointer(PVOID volatile *t, PVOID x, PVOID c) { PVOID o = *t; if (*t == c) *t = x; return o; }\n"
+        "#define InterlockedExchangePointer(t,v) __scc_InterlockedExchangePointer((t),(v))\n"
+        "#define InterlockedCompareExchangePointer(t,x,c) __scc_InterlockedCompareExchangePointer((t),(x),(c))\n"
+        "#define InterlockedCompareExchangePointerAcquire(t,x,c) __scc_InterlockedCompareExchangePointer((t),(x),(c))\n"
+        "#define InterlockedCompareExchangePointerRelease(t,x,c) __scc_InterlockedCompareExchangePointer((t),(x),(c))\n"
+        "#endif\n";
     return NULL;
 }
 static void define_macro(const char *rest,int line,const char *file){

@@ -419,3 +419,9 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 - VLA 局部对象在 ELF/Mach-O 与 PE 局部帧中按 16 字节对齐保留 8192 字节可用区：同一 VLA 声明在循环/goto 迭代间复用帧槽地址，不同声明拥有独立地址；该容量上限属于当前最小实现约束，覆盖现有公开用例的运行时数组访问。
 - 新增回归 `tests/scc_suite/advanced/61_vla_runtime_size.c`，覆盖类型名/局部/多维 VLA `sizeof`、运行时数组下标、指针参数 VLA `sizeof`、维度表达式副作用次数及循环内 VLA 地址生命周期；PE 下通过 compile/link-only 验证。
 - 影响：TinyCC `79_vla_continue.c`、`161_vla.c` 通过（`109→111/150`，`runtime_fail` `1→0`，`output_fail` `14→13`）；chibicc `vla.c` 通过（`30→31/41`，`runtime_fail` `7→6`）；`tests/scc_suite` `75→76/76`；c-testsuite 保持 `220/220`；wacc `101/101`；多套件合计 `535/587→539/588`（91.7%）；PE `run_scc_suite.sh` `85/89→86/90`（4 项既有 PE 限制不变）。
+
+本轮修复（M6 标准头：最小 `windows.h` 与指针互锁宏）：
+
+- 预处理器内置头新增 `windows.h`：定义 `PVOID`/`LPVOID`/`ULONG_PTR`，提供 `InterlockedExchangePointer`、`InterlockedCompareExchangePointer` 及 Acquire/Release 版本到静态辅助实现的宏，所有 SCC 目标（ELF/Mach-O/PE）均可解析该平台头。
+- 新增回归 `tests/scc_suite/advanced/62_windows_header_interlocked.c`，覆盖指针交换、成功/失败比较交换及 Acquire/Release 别名；非 SCC oracle 分支使用等价本地回退实现，PE 下通过 compile/link-only 验证。
+- 影响：TinyCC `145_winarm64_interlocked.c` 通过（`111→112/150`，`compile_fail` `13→12`）；`tests/scc_suite` `76→77`；c-testsuite 保持 `220/220`；wacc `101/101`、chibicc `31/41`；多套件合计 `539/588→541/589`（91.9%）；PE `run_scc_suite.sh` `86/90→87/91`（4 项既有 PE 限制不变）。
