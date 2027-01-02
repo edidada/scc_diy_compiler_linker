@@ -427,23 +427,27 @@ int macho_output_object(char *filename)
         int rdata_al = (sec_rdata && sec_rdata->align > 1) ? sec_rdata->align : 1;
         int data_al = (sec_data && sec_data->align > 8) ? sec_data->align : 8;
         int bss_al = (sec_bss && sec_bss->align > 8) ? sec_bss->align : 8;
+        int max_al = text_al;
+        if (rdata_al > max_al) max_al = rdata_al;
+        if (data_al > max_al) max_al = data_al;
+        if (bss_al > max_al) max_al = bss_al;
         header_size = 32 + (72 + 80 * 4) + 24 + 24 + 80; /* 552 */
-        text_fileoff = (int)align_up(header_size, text_al);
+        text_fileoff = (int)align_up(header_size, max_al);
         text_addr = 0;
-        cstr_fileoff = (int)align_up(text_fileoff + text_size, rdata_al);
-        cstr_addr = (unsigned long long)(cstr_fileoff - text_fileoff);
-        data_fileoff = (int)align_up(cstr_fileoff + cstr_size, data_al);
-        data_addr = (unsigned long long)(data_fileoff - text_fileoff);
-        bss_off = (int)align_up(data_fileoff + data_size, bss_al);
-        bss_addr = (unsigned long long)(bss_off - text_fileoff);
+        cstr_addr = align_up((unsigned long long)text_size, rdata_al);
+        cstr_fileoff = text_fileoff + (int)cstr_addr;
+        data_addr = align_up(cstr_addr + cstr_size, data_al);
+        data_fileoff = text_fileoff + (int)data_addr;
+        bss_addr = align_up(data_addr + data_size, bss_al);
+        bss_off = text_fileoff + (int)bss_addr;
     }
 
     seg_fileoff = text_fileoff;
     seg_filesize = (data_fileoff + data_size) - text_fileoff;
-    seg_vmsize = align_up((unsigned long long)(bss_off - text_fileoff) + bss_size, 8);
+    seg_vmsize = align_up(bss_addr + bss_size, 8);
 
     {
-        int cur = (int)align_up(bss_off + bss_size, 8);
+        int cur = (int)align_up(data_fileoff + data_size, 8);
         for (i = 0; i < 4; i++) {
             cur = (int)align_up(cur, 8);
             rel_off[i] = rv[i].count ? cur : 0;
@@ -590,9 +594,14 @@ int macho_output_object(char *filename)
         unsigned char *n = symbuf + i * 16;
         put32(n, objsyms[i].strx);
         if (objsyms[i].defined) {
+            unsigned long long sval = objsyms[i].value;
             n[4] = 0x0f; /* N_SECT | N_EXT */
             n[5] = (unsigned char)objsyms[i].sect;
-            put64(n + 8, objsyms[i].value);
+            if (objsyms[i].sect == 1) sval += text_addr;
+            else if (objsyms[i].sect == 2) sval += cstr_addr;
+            else if (objsyms[i].sect == 3) sval += data_addr;
+            else if (objsyms[i].sect == 4) sval += bss_addr;
+            put64(n + 8, sval);
         } else {
             n[4] = 0x01; /* N_UNDF | N_EXT */
             n[5] = 0;

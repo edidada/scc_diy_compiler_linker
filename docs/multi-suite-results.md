@@ -32,9 +32,9 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 - 在 `Type` 增加显式对齐字段并在 `sym_direct_push()` 复制符号类型时保留该字段；`type_specifier()` 解析 `_Alignas(常量表达式)` 与 `_Alignas(type-name)`，`declarator()` 将声明说明符中的 `_Alignas` 应用到最终声明对象而非被指向类型，使指针、数组、结构体成员及全局/局部变量各自获得有效对齐；`type_size()` 将显式对齐与自然对齐取最大值。
 - 修复 `_Alignof`/`__alignof__` 对变量、结构体及其成员返回有效对齐；结构体成员偏移按 `_Alignas` 对齐并计入结构体最大对齐。`allocate_storage()` 按 x86_64 SysV ABI 将长度不小于 16 字节的局部/全局数组对象至少对齐到 16 字节，同时不改变 `_Alignof(char[N])` 的类型自然对齐结果。
-- 节结构增加最大对齐记录；ELF 输出使用 `.text/.rodata/.data/.bss` 的实际最大对齐计算节头 `sh_addralign`、文件偏移与 `.bss` 地址偏移；Mach-O 对象/可执行输出同步使用节最大对齐的 log2 值及数据/零填充节地址对齐，修复 chibicc `alignof.c` 中全局 `_Alignas(512)` 地址检查与局部 16 字节数组 ABI 对齐检查。
+- 节结构增加最大对齐记录；ELF 输出使用 `.text/.rodata/.data/.bss` 的实际最大对齐计算节头 `sh_addralign`、文件偏移与 `.bss` 地址偏移；Mach-O 对象/可执行输出同步使用节最大对齐的 log2 值及数据/零填充节地址对齐。修复 Mach-O 对象文件段头对齐（按所有节最大对齐对齐段起始文件偏移）、节地址按相对段基址对齐，并在 `nlist_64` 符号值中加上所在节基址，解决带全局/对齐数据对象时 `ld` 报 `malformed mach-o, reloc addr ... not in any atom` 的问题；修复 chibicc `alignof.c` 中全局 `_Alignas(512)` 地址检查与局部 16 字节数组 ABI 对齐检查。
 - `scripts/run_multi_suite.py` 区分 TinyCC “仅缺少编译器诊断行”的输出差异并在最高频失败原因中单独统计，同时保持严格输出比较逻辑；新增回归 `tests/scc_suite/advanced/52_alignas_layout.c`，覆盖全局 `_Alignas(32)`、结构体 `_Alignas(16) char a, b` 成员间距、局部变量 `_Alignas(16)`、`_Alignof` 数组/结构体以及 `__alignof__(变量)`。
-- 影响：c-testsuite 保持 `220/220`；`tests/scc_suite` `66→67`；TinyCC `tests/tests2` 保持 `105/150`（`102_alignas.c` 运行值已对齐，仍因期望含 TinyCC 告警行计输出不匹配）；wacc 保持 `101/101`；chibicc `27→28/41`（`alignof.c` 通过，运行失败 `9→8`）；多套件合计 `519/578→521/579`；PE `run_scc_suite.sh` `76/80→77/81`（4 项既有 PE 限制不变）。
+- 影响（Linux ELF 与 PE 构建/回归；Mac `build_local` 构建成功并验证新增 `52_alignas_layout.c` 编译链接运行输出 `1`）：c-testsuite 保持 `220/220`；`tests/scc_suite` `66→67`；TinyCC `tests/tests2` 保持 `105/150`（`102_alignas.c` 运行值已对齐，仍因期望含 TinyCC 告警行计输出不匹配）；wacc 保持 `101/101`；chibicc `27→28/41`（`alignof.c` 通过，运行失败 `9→8`）；多套件合计 `519/578→521/579`；PE `run_scc_suite.sh` `76/80→77/81`（4 项既有 PE 限制不变）。
 
 本轮修复（M7/M8 局部帧布局与外层调用约定：顺序局部槽、栈对齐与信号头 ABI）：
 
