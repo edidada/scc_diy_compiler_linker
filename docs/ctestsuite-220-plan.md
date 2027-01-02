@@ -37,7 +37,8 @@
 - M6 标准头补充（内置 `math.h` 补齐 C99 双精度数学函数声明与常量）：c-testsuite 保持 `220/220`；`tests/scc_suite` 36→37；TinyCC tests2 92→93（`24_math_library.c` 通过）；wacc 101/101；多套件合计 `449/507→451/508`。
 - M8 控制流补充（GNU `switch` case 范围 `case lo ... hi`、64 位有符号/无符号 switch 控制表达式与 case 常量表达式解析）：c-testsuite 保持 `220/220`；`tests/scc_suite` 37→38；TinyCC tests2 93→94（`118_switch.c` 通过）；wacc 101/101；多套件合计 `451/508→453/509`。
 - M6 词法补充（窄/宽字符串字面量中的 C99 通用字符名 `\uXXXX`/`\UXXXXXXXX` 按 UTF-8 编码，宽字符串初始化再解码为对应码点）：c-testsuite 保持 `220/220`；`tests/scc_suite` 38→39；TinyCC tests2 94→95（`97_utf8_string_literal.c` 通过）；wacc 101/101；多套件合计 `453/509→455/510`。
-- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 49/53 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
+- M6 预处理补充（`#if` 字符/转义常量、八/十六/二进制整数字面量、短路与条件求值、ISO C 空指令 `#`）：c-testsuite 保持 `220/220`；`tests/scc_suite` 39→40；TinyCC tests2 保持 `95/150`；wacc 101/101；多套件合计 `455/510→456/511`。
+- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 50/54 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
 
 ## 里程碑
 
@@ -45,7 +46,7 @@
 - [x] `#include` 搜索路径与内置最小头文件：`stdio.h`、`stdlib.h`、`string.h`、`stdint.h`、`stdarg.h`、`math.h`、`wchar.h`。
 - [x] `#include<...>` 无空格写法、相对包含路径规范化、`#pragma once`、`__COUNTER__`、`__has_include`/`__has_include_next`、`$` 标识符兼容（TinyCC 18_include/76_dollars 与无空格 include 用例）。
 - [x] 对象宏、函数宏、可变参数宏、`#`/`##`、递归抑制与 `#undef`。
-- [x] `#if/#ifdef/#ifndef/#elif/#else/#endif`、`defined`、常量表达式与 `#error/#line/#pragma`。
+- [x] `#if/#ifdef/#ifndef/#elif/#else/#endif`、`defined`、常量表达式与 `#error/#line/#pragma`；`#if` 支持完整字符转义（`\0`/八进制/十六进制/常见转义/宽字符前缀）、二进制整数字面量、短路逻辑与条件运算，并接受 ISO C 空指令 `#`。
 - [x] 预定义宏 `__LINE__`/`__FILE__` 等。
 - [x] 最小标准头补齐固定宽度整数类型、`setjmp`/`pthread`/`semaphore` ABI 尺寸、`float.h`/`limits.h`/`errno.h`/`signal.h` 与 `sys/mman.h` 等声明（Linux ELF/TinyCC 头文件用例）。
 - [x] `math.h` 补齐 C99 双精度/单精度数学函数与 `lround`/`llround`、`M_PI`/`M_E`/`HUGE_VAL` 声明，修复隐式 `int` 返回导致的 `sinh`/`cosh`/`tanh`/`round` 结果错误。

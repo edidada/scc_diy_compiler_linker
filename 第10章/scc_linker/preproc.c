@@ -439,6 +439,60 @@ static int pe_match(PExpr *e,const char *op){
     return 0;
 }
 static long long pe_cond(PExpr *e);
+static int pe_hexval(int c){
+    if(c>='0'&&c<='9') return c-'0';
+    if(c>='a'&&c<='f') return c-'a'+10;
+    if(c>='A'&&c<='F') return c-'A'+10;
+    return -1;
+}
+/* Parse one escape sequence after backslash; advances e->pos. */
+static int pe_char_escape(PExpr *e){
+    char t=e->s[e->pos++];
+    if(t>='0'&&t<='7'){
+        int v=t-'0', n=1;
+        while(n<3 && e->s[e->pos]>='0' && e->s[e->pos]<='7'){ v=v*8+(e->s[e->pos++]-'0'); n++; }
+        return v;
+    }
+    if(t=='x'){
+        int v=0, n=0, d;
+        while((d=pe_hexval(e->s[e->pos]))>=0){ v=v*16+d; e->pos++; n++; }
+        return n?v:0;
+    }
+    if(t=='u' || t=='U'){
+        int cnt=t=='u'?4:8, v=0, i, d;
+        for(i=0;i<cnt;i++){
+            d=pe_hexval(e->s[e->pos]);
+            if(d<0) return v;
+            v=v*16+d; e->pos++;
+        }
+        return v;
+    }
+    switch(t){
+        case 'a': return '\a'; case 'b': return '\b'; case 'f': return '\f';
+        case 'n': return '\n'; case 'r': return '\r'; case 't': return '\t';
+        case 'v': return '\v'; case '\\': return '\\'; case '\'': return '\'';
+        case '"': return '"'; case '?': return '?';
+        default: return (unsigned char)t;
+    }
+}
+static long long pe_char_const(PExpr *e){
+    long long v=0; int n=0;
+    if(e->s[e->pos]=='\'') { e->pos++; }
+    else {
+        /* optional wide/UTF prefix */
+        if(e->s[e->pos]=='L' || e->s[e->pos]=='u' || e->s[e->pos]=='U') e->pos++;
+        if(e->s[e->pos]=='\'') e->pos++;
+    }
+    while(e->s[e->pos] && e->s[e->pos]!='\''){
+        int ch;
+        if(e->s[e->pos]=='\\'){ e->pos++; ch=pe_char_escape(e); }
+        else ch=(unsigned char)e->s[e->pos++];
+        if(n==0) v=ch; else v=(v<<8)|(ch&0xff);
+        n++;
+    }
+    if(e->s[e->pos]=='\'') e->pos++;
+    return v;
+}
 static long long pe_unary(PExpr *e){
     pe_skip(e); char c=e->s[e->pos];
     if(c=='+'){e->pos++;return pe_unary(e);}
@@ -446,10 +500,12 @@ static long long pe_unary(PExpr *e){
     if(c=='!'){e->pos++;return !pe_unary(e);}
     if(c=='~'){e->pos++;return ~pe_unary(e);}
     if(c=='('){ e->pos++; long long v=pe_cond(e); pe_match(e,")"); return v; }
-    if(c=='\''){ e->pos++; int v; if(e->s[e->pos]=='\\'){e->pos++; char t=e->s[e->pos++]; v=(t=='n')?'\n':(t=='t')?'\t':t;} else v=(unsigned char)e->s[e->pos++]; if(e->s[e->pos]=='\'') e->pos++; return v; }
+    if(c=='\'') return pe_char_const(e);
+    if((c=='L' || c=='u' || c=='U') && e->s[e->pos+1]=='\'') return pe_char_const(e);
     if(c>='0'&&c<='9'){
         const char *q=e->s+e->pos; int base=10; long long v=0;
         if(q[0]=='0' && (q[1]=='x'||q[1]=='X')){ base=16; q+=2; }
+        else if(q[0]=='0' && (q[1]=='b'||q[1]=='B')){ base=2; q+=2; }
         else if(q[0]=='0'){ base=8; q+=1; }
         for(;;){
             int d;
@@ -912,7 +968,10 @@ static void process_text(const char *text, FILE *out, const char *display, int d
             char *rest=q; while(*rest==' '||*rest=='\t') rest++;
             /* trim trailing */
             int rl=strlen(rest); while(rl>0 && (rest[rl-1]=='\r'||rest[rl-1]==' '||rest[rl-1]=='\t')) rest[--rl]=0;
-            if(!strcmp(dir,"if") || !strcmp(dir,"ifdef") || !strcmp(dir,"ifndef")){
+            if(!dir[0]){
+                /* ISO C null directive: a lone # is ignored. */
+                fputs("\r\n",out);
+            } else if(!strcmp(dir,"if") || !strcmp(dir,"ifdef") || !strcmp(dir,"ifndef")){
                 int parent=active, cond=0;
                 if(parent){
                     if(!strcmp(dir,"if")) cond=eval_if(rest,logical_line,cur_file,display);
