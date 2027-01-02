@@ -3111,8 +3111,20 @@ static void switch_statement(int *bsym, int *csym)
 	(void)bsym;
 }
 
+static char current_function_name[512];
+static int in_function_body;
+
 void funcbody(Symbol *sym)
 {
+	const char *fn = get_tkstr(sym->v);
+	if (fn)
+	{
+		strncpy(current_function_name, fn, sizeof(current_function_name) - 1);
+		current_function_name[sizeof(current_function_name) - 1] = 0;
+	}
+	else
+		current_function_name[0] = 0;
+	in_function_body = 1;
 	ind = sec_text->data_offset;
     coffsym_add_update(sym, ind, sec_text->index,CST_FUNC,IMAGE_SYM_CLASS_EXTERNAL);
 	/* 放一匿名符号在局部符号表中 */
@@ -3129,6 +3141,7 @@ void funcbody(Symbol *sym)
 	gen_epilog();
 	sec_text->data_offset = ind;
 	sym_pop(&local_sym_stack, NULL); /* 清空局部符号栈*/
+	in_function_body = 0;
 }
 
 /***********************************************************
@@ -4597,6 +4610,34 @@ static void builtin_types_compatible_expression(void)
 	operand_push(&int_type, SC_GLOBAL, res);
 }
 
+/* C99 predefined identifier __func__ and GNU __FUNCTION__/__PRETTY_FUNCTION__:
+ * emit the current function name as a static char array, like a string literal. */
+static void predefined_func_name_expression(void)
+{
+	Type elem = int_type;
+	Type type;
+	int addr;
+	int n;
+	Section *sec;
+	const char *name = current_function_name;
+	if (!in_function_body)
+	{
+		error("'__func__'只能在函数内使用");
+		name = "";
+	}
+	elem.t = T_CHAR;
+	elem.ref = NULL;
+	type = elem;
+	mk_pointer(&type);
+	type.t |= T_ARRAY;
+	n = (int)strlen(name) + 1;
+	type.ref->c = n;
+	sec = allocate_storage(&type, SC_GLOBAL, 2, 0, &addr);
+	var_sym_put(&type, SC_GLOBAL, 0, addr);
+	if (sec && sec->data && addr >= 0 && addr + n <= sec->data_offset)
+		memcpy(sec->data + addr, name, n);
+}
+
 void primary_expression()
 {
 	int t, r,addr;
@@ -4754,6 +4795,12 @@ void primary_expression()
 			expect("标识符或常量");
 		 if (t >= TK_IDENT) {
 			 const char *bname = ((TkWord *)tktable.data[t])->spelling;
+			 if (bname && (!strcmp(bname, "__func__") ||
+			               !strcmp(bname, "__FUNCTION__") ||
+			               !strcmp(bname, "__PRETTY_FUNCTION__"))) {
+				 predefined_func_name_expression();
+				 break;
+			 }
 			 if (bname && !strcmp(bname, "__builtin_offsetof")) {
 				 builtin_offsetof_expression();
 				 break;

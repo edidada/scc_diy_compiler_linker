@@ -1396,6 +1396,8 @@ FILE *preprocess_open(const char *fname){
     define_macro("__volatile__ volatile", 1, "<builtin>");
     define_macro("__signed signed", 1, "<builtin>");
     define_macro("__signed__ signed", 1, "<builtin>");
+    define_macro("__alignof__ _Alignof", 1, "<builtin>");
+    define_macro("__alignof _Alignof", 1, "<builtin>");
     define_macro("__builtin_expect(x,y) (x)", 1, "<builtin>");
     define_macro("__builtin_constant_p(x) 0", 1, "<builtin>");
     define_macro("__attribute__(x)", 1, "<builtin>");

@@ -14,19 +14,26 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 52 | 52 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 54 | 54 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 101 | 24 | 13 | 12 | 3 |
+| `tinycc/tests/tests2` | 150 | 101 | 22 | 14 | 13 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
 | `chibicc/test` | 41 | 21 | 6 | 3 | 11 | 0 |
-| **合计** | **564** | **495** | **30** | **16** | **23** | **3** |
+| **合计** | **566** | **497** | **28** | **17** | **24** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
-- tinycc/tests2：输出不匹配（12，剩余为 `cleanup`/构造器/backtrace/VLA 重用/浮点字面量等真实差异）、链接失败（13，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、缺少标识符或常量（4）、无效类型标识符（4，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、未声明 `'n'`（2，VLA 参数作用域/类型）、其余编译/类型错误若干（含 `__FUNCTION__`、`size_t`、computed goto/label、复合字面量等）。
+- tinycc/tests2：输出不匹配（13，含 `102_alignas.c` 的 `_Alignas` 实际对齐语义、`cleanup`/构造器/backtrace/VLA 重用/浮点字面量等真实差异）、链接失败（14，含 `113_btdll.c` 缺 `tcc_backtrace`，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、缺少标识符或常量（4）、无效类型标识符（4，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、未声明 `'n'`（2，VLA 参数作用域/类型）、其余编译/类型错误若干（含 `size_t`、computed goto/label、复合字面量等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
 - chibicc/test：41 项通过 21 项（新增 `literal.c`）；编译失败 6（`asm`、`__va_area__`、全局常量初始化、`# 200` 行标记、typedef 名与标签同名等），链接失败 3（`alloca`、原子符号、common 重复定义），运行失败 11（`_Alignas` 对齐、属性、位域布局、`_Bool` 语义、`typeof`/类型提升差异、语句表达式 `sizeof` 副作用、VLA、可变参数、TLS 行为等）。
+
+本轮修复（M6 预定义标识符与 GNU 关键字别名：`__func__`/`__FUNCTION__`/`__PRETTY_FUNCTION__`、`__alignof__`）：
+
+- 在 `grammar.c` 中记录当前函数名，新增 `predefined_func_name_expression()`，将 `__func__` 及 GNU `__FUNCTION__`/`__PRETTY_FUNCTION__` 作为静态字符数组字符串表达式生成，支持 `sizeof`、函数返回值、宏展开后使用等 C99/GNU 场景，非函数体内使用报错。
+- 在预处理器内置宏中补齐 GNU `__alignof__`/`__alignof` 到 `_Alignof` 的别名，修复 TinyCC `102_alignas.c`、`95_bitfields.c` 在 GNU 对齐查询处的解析阻塞。
+- 新增回归 `tests/scc_suite/advanced/38_predefined_function_names.c`、`tests/scc_suite/advanced/39_gnu_alignof_alias.c`，ELF 执行与 PE compile/link-only 均通过。
+- 影响：c-testsuite 保持 `220/220`；`tests/scc_suite` `52→54`；TinyCC tests2 保持 `101/150`（编译失败 `24→22`，`102_alignas.c` 与 `95_bitfields.c` 推进到输出不匹配；`113_btdll.c` 推进到链接失败）；wacc 保持 `101/101`；chibicc 保持 `21/41`；多套件合计 `495/564→497/566`；PE `run_scc_suite.sh` `62/66→64/68`（4 项既有 PE 限制不变）。
 
 本轮修复（多测试集覆盖：64 位整数字面量后缀与溢出符号类型）：
 
