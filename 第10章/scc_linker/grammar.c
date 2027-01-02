@@ -2042,6 +2042,18 @@ void struct_declaration_list(Type *type)
 	struct_decl_maxsize = old_maxsize;
 }
 
+static long long parse_bitfield_width(void)
+{
+	long long bit_width = 0;
+	if (!try_const_expr(&bit_width)) {
+		assignment_expression();
+		if ((optop->r & (SC_VALMASK | SC_LVAL | SC_SYM)) == SC_GLOBAL)
+			bit_width = optop->value;
+		operand_pop();
+	}
+	return bit_width;
+}
+
 /***********************************************************
  * 功能:		解析结构/联合成员声明
  **********************************************************/
@@ -2109,11 +2121,7 @@ void struct_declaration(int *maxalign,int *offset,Symbol ***ps)
 			/* anonymous bit-field padding, e.g. int : 3; */
 			is_bitfield = 1;
 			get_token();
-			if (!try_const_expr(&bit_width))
-			{
-				while (token != TK_SEMICOLON && token != TK_COMMA && token != TK_EOF)
-					get_token();
-			}
+			bit_width = parse_bitfield_width();
 		}
 		else
 		{
@@ -2122,11 +2130,7 @@ void struct_declaration(int *maxalign,int *offset,Symbol ***ps)
 			{
 				is_bitfield = 1;
 				get_token();
-				if (!try_const_expr(&bit_width))
-				{
-					while (token != TK_SEMICOLON && token != TK_COMMA && token != TK_EOF)
-						get_token();
-				}
+				bit_width = parse_bitfield_width();
 			}
 		}
 		if (!(is_bitfield && v == 0))
@@ -3607,15 +3611,26 @@ void expression_statement()
  * 
  * <expression>::=<assignment_expression>{<TK_COMMA><assignment_expression>}
  **********************************************************/
+static void cond_decay_type(Type *in, Type *out);
+
 void expression()
 {
+    int after_comma = 0;
     while (1) 
 	{
         assignment_expression();
+        if (after_comma &&
+            ((optop->type.t & T_ARRAY) ||
+             ((optop->type.t & T_BTYPE) == T_FUNC))) {
+            Type decayed;
+            cond_decay_type(&optop->type, &decayed);
+            optop->type = decayed;
+        }
         if (token != TK_COMMA)
             break;
         operand_pop();
         get_token();
+        after_comma = 1;
     }
 }
 
@@ -3662,7 +3677,14 @@ static void cond_promote_int(const Type *t, int bit_width, int *width, int *is_u
 
 static void cond_decay_type(Type *in, Type *out)
 {
-	*out = *in;
+	Type src = *in;
+	*out = src;
+	if ((src.t & T_BTYPE) == T_FUNC) {
+		Symbol *tmp = sym_push(SC_ANOM, &src, 0, 0);
+		out->t = T_PTR;
+		out->ref = tmp;
+		return;
+	}
 	if (out->t & T_ARRAY) {
 		out->t = T_PTR;
 		if (!out->ref) {
@@ -3677,7 +3699,44 @@ static void cond_decay_type(Type *in, Type *out)
 	}
 }
 
-static void cond_common_type(Type *in1, int bw1, Type *in2, int bw2, Type *out)
+static int cond_pt_qual(const Type *p)
+{
+	if (!p->ref)
+		return 0;
+	return p->ref->type.t & (T_QCONST | T_QVOLATILE | T_QRESTRICT);
+}
+
+static int cond_pt_is_void(const Type *p)
+{
+	return !p->ref || (p->ref->type.t & T_BTYPE) == T_VOID;
+}
+
+static int cond_pt_incomplete_array(const Type *p)
+{
+	if (!p->ref)
+		return 0;
+	return (p->ref->type.t & T_ARRAY) && p->ref->type.ref &&
+	       p->ref->type.ref->c < 0;
+}
+
+static void cond_make_pointer_type(const Type *base, const Type *other, Type *out)
+{
+	Type pt;
+	Symbol *sym;
+	if (base->ref)
+		pt = base->ref->type;
+	else {
+		pt.t = T_VOID;
+		pt.ref = NULL;
+	}
+	pt.t |= cond_pt_qual(other);
+	sym = sym_push(SC_ANOM, &pt, 0, 0);
+	out->t = T_PTR;
+	out->ref = sym;
+}
+
+static void cond_common_type(Type *in1, int bw1, int null1,
+                             Type *in2, int bw2, int null2, Type *out)
 {
 	Type a, b;
 	int ba, bb;
@@ -3685,6 +3744,11 @@ static void cond_common_type(Type *in1, int bw1, Type *in2, int bw2, Type *out)
 	cond_decay_type(in2, &b);
 	ba = a.t & T_BTYPE;
 	bb = b.t & T_BTYPE;
+	if (ba == T_VOID || bb == T_VOID) {
+		out->t = T_VOID;
+		out->ref = NULL;
+		return;
+	}
 	if (cond_is_arith(&a) && cond_is_arith(&b)) {
 		if (ba == T_LDOUBLE || bb == T_LDOUBLE) {
 			out->t = T_LDOUBLE;
@@ -3714,20 +3778,47 @@ static void cond_common_type(Type *in1, int bw1, Type *in2, int bw2, Type *out)
 	}
 	if (ba == T_PTR || bb == T_PTR) {
 		if (ba == T_PTR && bb == T_PTR) {
-			int av = (a.ref == NULL || (a.ref->type.t & T_BTYPE) == T_VOID);
-			int bv = (b.ref == NULL || (b.ref->type.t & T_BTYPE) == T_VOID);
-			if (av && !bv)
-				*out = a;
-			else if (bv && !av)
-				*out = b;
-			else
-				*out = a;
+			int av = cond_pt_is_void(&a);
+			int bv = cond_pt_is_void(&b);
+			if (av && !bv) {
+				/* A plain (void*)0 null pointer constant yields the object pointer. */
+				if (null1)
+					cond_make_pointer_type(&b, &a, out);
+				else
+					cond_make_pointer_type(&a, &b, out);
+			} else if (bv && !av) {
+				if (null2)
+					cond_make_pointer_type(&a, &b, out);
+				else
+					cond_make_pointer_type(&b, &a, out);
+			} else if (!av && !bv &&
+			           cond_pt_incomplete_array(&a) != cond_pt_incomplete_array(&b)) {
+				/* Composite pointer type completes an incomplete array pointee. */
+				if (cond_pt_incomplete_array(&a))
+					cond_make_pointer_type(&b, &a, out);
+				else
+					cond_make_pointer_type(&a, &b, out);
+			} else {
+				cond_make_pointer_type(&a, &b, out);
+			}
 		} else {
 			*out = (ba == T_PTR) ? a : b;
 		}
 		return;
 	}
 	*out = a;
+}
+
+static int cond_operand_is_null_const(Type *t, int bw, Operand *op)
+{
+	int bt = t->t & T_BTYPE;
+	if (bt == T_PTR && bw == -1)
+		return 1;
+	if (bt != T_PTR && bt != T_FUNC && !(t->t & T_ARRAY) && op &&
+	    (op->r & (SC_VALMASK | SC_LVAL | SC_SYM)) == SC_GLOBAL &&
+	    op->value == 0)
+		return 1;
+	return 0;
 }
 
 /***********************************************************
@@ -3740,13 +3831,15 @@ void conditional_expression()
 {
     Type t1, t2, result, t0;
     int jfalse, jend, jtrue, addr1, addr, addr0;
-    int bw1, bw2, bw0;
+    int bw1, bw2, bw0, null1 = 0, null2 = 0, null0;
     logical_or_expression();
     if (token != TK_QUESTION)
         return;
     /* 保存条件值：GNU 省略中间操作数 `a ?: b` 需要复用该值。 */
+    null0 = cond_operand_is_null_const(&optop->type, optop->bit_width, optop);
     t0 = optop->type;
     bw0 = optop->bit_width;
+    if (bw0 < 0) bw0 = 0;
     cond_decay_type(&t0, &t0);
     allocate_storage(&t0, SC_LOCAL, 0, 0, &addr0);
     operand_push(&t0, SC_LOCAL | SC_LVAL, addr0);
@@ -3759,11 +3852,14 @@ void conditional_expression()
     if (token == TK_COLON) {
         t1 = t0;
         bw1 = bw0;
+        null1 = null0;
         addr1 = addr0;
     } else {
         expression();
+        null1 = cond_operand_is_null_const(&optop->type, optop->bit_width, optop);
         t1 = optop->type;
         bw1 = optop->bit_width;
+        if (bw1 < 0) bw1 = 0;
         cond_decay_type(&t1, &t1);
         allocate_storage(&t1, SC_LOCAL, 0, 0, &addr1);
         operand_push(&t1, SC_LOCAL | SC_LVAL, addr1);
@@ -3775,9 +3871,11 @@ void conditional_expression()
     backpatch(jfalse, ind);
     skip(TK_COLON);
     conditional_expression();
+    null2 = cond_operand_is_null_const(&optop->type, optop->bit_width, optop);
     t2 = optop->type;
     bw2 = optop->bit_width;
-    cond_common_type(&t1, bw1, &t2, bw2, &result);
+    if (bw2 < 0) bw2 = 0;
+    cond_common_type(&t1, bw1, null1, &t2, bw2, null2, &result);
     gen_cast(&result);
     allocate_storage(&result, SC_LOCAL, 0, 0, &addr);
     operand_push(&result, SC_LOCAL | SC_LVAL, addr);
@@ -4483,15 +4581,19 @@ static void *generic_capture_expression(void)
 static void generic_selection(void)
 {
 	Type ctype, conv, atype;
+	UnevalMark mark;
 	void *chosen = NULL;
 	void *default_snap = NULL;
 	int have_match = 0, is_default, is_selected;
 
 	get_token(); /* consume _Generic */
 	skip(TK_OPENPA);
+	/* C11 6.5.1.1: the controlling expression is not evaluated. */
+	uneval_expr_begin(&mark);
 	assignment_expression();
 	ctype = optop->type;
 	operand_pop();
+	uneval_expr_end(&mark);
 	generic_control_type(&ctype, &conv);
 	skip(TK_COMMA);
 	while (token != TK_CLOSEPA && token != TK_EOF)
@@ -4827,11 +4929,27 @@ void primary_expression()
 			}
 			else
 			{
+				Type cast_t = ct;
+				int cast_zero = 0, cast_null_void = 0;
 				unary_expression();
+				if ((optop->type.t & T_BTYPE) != T_PTR &&
+				    (optop->type.t & T_BTYPE) != T_FUNC &&
+				    !(optop->type.t & T_ARRAY) &&
+				    (optop->r & (SC_VALMASK | SC_LVAL | SC_SYM)) == SC_GLOBAL &&
+				    optop->value == 0)
+					cast_zero = 1;
 				if (optop->r & SC_LVAL)
 					load_1(REG_ANY, optop);
 				optop->r &= ~SC_LVAL;
-				gen_cast(&ct);
+				/* C 6.5.4p5: casts strip top-level qualifiers from the result type. */
+				cast_t.t &= ~(T_QCONST | T_QVOLATILE | T_QRESTRICT);
+				if (cast_zero && (cast_t.t & T_BTYPE) == T_PTR &&
+				    cast_t.ref && (cast_t.ref->type.t & T_BTYPE) == T_VOID &&
+				    !(cast_t.ref->type.t & (T_QCONST | T_QVOLATILE | T_QRESTRICT)))
+					cast_null_void = 1;
+				gen_cast(&cast_t);
+				if (cast_null_void)
+					optop->bit_width = -1;
 			}
 		}
 		else
