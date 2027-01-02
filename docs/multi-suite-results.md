@@ -31,7 +31,7 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 本轮修复（M6 标准头：`stdatomic.h` 原子读改写与 `assert.h`）：
 
 - `stdatomic.h` 补齐 `atomic_fetch_add/sub/or/xor/and/nand(_explicit)`、`atomic_add/sub/or/xor/and/nand_fetch(_explicit)`、`atomic_exchange(_explicit)`、`atomic_compare_exchange_strong/weak(_explicit)`、`atomic_flag_test_and_set/clear(_explicit)`、`atomic_is_lock_free` 以及对应 GCC 风格 `__atomic_*` 入口。
-- 在非 PE（Linux ELF 与 macOS Mach-O）上，对读写操作使用翻译单元内静态 `pthread_mutex_t` 串行化，保证 `atomic_compare_exchange_*` 与读改写操作的原子性；PE 目标通过 `__SCC_PE__` 使用无锁最小实现，保持 Windows 构建与既有 PE compile/link-only 回归不引入未解析的 pthread 符号。
+- 在 Linux ELF（`__SCC_ELF__`）上，对读写操作使用翻译单元内静态 `pthread_mutex_t` 串行化，保证 `atomic_compare_exchange_*` 与读改写操作的原子性；PE（`__SCC_PE__`）与当前尚不支持全局数据地址重定位的 Mach-O（`__SCC_MACHO__`）目标使用无锁最小实现，保持 Windows/macOS 构建与既有 PE compile/link-only 回归不引入未解析的 pthread 符号或触发 Mach-O 重定位链接问题。
 - `pthread.h` 增加包含保护，允许 `pthread.h` 与 `stdatomic.h` 重复包含；`assert.h` 按 `NDEBUG` 切换，启用时在断言失败分支调用 `abort()`，不再恒为 `0`。
 - 新增回归 `tests/scc_suite/advanced/50_atomic_rmw.c`，覆盖算术/位运算读改写、返回旧值与返回新值、交换、成功/失败比较交换、`atomic_flag`、窄无符号类型截断及头文件重复包含；ELF 执行与 PE compile/link-only 均通过。
 - 影响：c-testsuite 保持 `220/220`；`tests/scc_suite` `64→65`；TinyCC `tests/tests2` `103→104/150`（`124_atomic_counter.c` 多线程原子计数通过，链接失败 `14→13`）；wacc 保持 `101/101`；chibicc `atomic.c` 由链接失败推进到运行失败，失败总数不变（链接失败 `2→1`、运行失败 `9→10`）；多套件合计 `514/576→516/577`；PE `run_scc_suite.sh` `74/78→75/79`（4 项既有 PE 限制不变）。

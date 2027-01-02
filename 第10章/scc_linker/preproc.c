@@ -1037,7 +1037,7 @@ static const char *builtin_header(const char *name){
         "typedef struct { int __val; } atomic_flag;\n#define ATOMIC_FLAG_INIT { 0 }\n"
         "static void atomic_signal_fence(memory_order order) { (void)order; }\n"
         "static void atomic_thread_fence(memory_order order) { (void)order; }\n"
-        "#ifdef __SCC_PE__\n"
+        "#if defined(__SCC_PE__) || defined(__SCC_MACHO__)\n"
         "#define __SCC_ATOMIC_LOCK() ((void)0)\n#define __SCC_ATOMIC_UNLOCK() ((void)0)\n"
         "#else\n"
         "#include <pthread.h>\n"
