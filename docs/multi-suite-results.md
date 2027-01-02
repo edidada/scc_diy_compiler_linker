@@ -14,19 +14,27 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 64 | 64 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 65 | 65 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 103 | 16 | 14 | 17 | 3 |
+| `tinycc/tests/tests2` | 150 | 104 | 16 | 13 | 17 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| `chibicc/test` | 41 | 26 | 4 | 2 | 9 | 0 |
-| **合计** | **576** | **514** | **20** | **16** | **26** | **3** |
+| `chibicc/test` | 41 | 26 | 4 | 1 | 10 | 0 |
+| **合计** | **577** | **516** | **20** | **14** | **27** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
-- tinycc/tests2：输出不匹配（17，含 `33_ternary_op.c` 运行值已一致但期望含 TinyCC 告警行，以及 `102_alignas.c` 的 `_Alignas` 实际对齐语义、`cleanup`/构造器/backtrace/VLA 重用/浮点字面量、`161_vla.c` 的运行时 VLA `sizeof` 尺寸、`144_tls.c` 的线程局部存储行为差异等）、链接失败（14，含 `113_btdll.c` 缺 `tcc_backtrace`，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、无效类型标识符（6，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、`asm` 未声明（2）、其余编译/类型错误若干（含 computed goto/label、复合字面量、缺头文件等；参数边界引用前序形参已不再报未声明）。
+- tinycc/tests2：输出不匹配（17，含 `33_ternary_op.c` 运行值已一致但期望含 TinyCC 告警行，以及 `102_alignas.c` 的 `_Alignas` 实际对齐语义、`cleanup`/构造器/backtrace/VLA 重用/浮点字面量、`161_vla.c` 的运行时 VLA `sizeof` 尺寸、`144_tls.c` 的线程局部存储行为差异等）、链接失败（13，含 `113_btdll.c` 缺 `tcc_backtrace`、`117_builtins.c` 缺内建字符串函数与 `alloca`，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、无效类型标识符（6，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、`asm` 未声明（2）、其余编译/类型错误若干（含 computed goto/label、复合字面量、缺头文件等；参数边界引用前序形参已不再报未声明；`124_atomic_counter.c` 已通过）。
 - wacc：全部 101 个 valid 用例通过，无失败。
-- chibicc/test：41 项通过 26 项；编译失败 4（`asm`、`__va_area__`、全局地址初始化、computed goto），链接失败 2（`alloca`、原子符号），运行失败 9（`_Alignas` 对齐、属性、位域布局、局部栈布局指针差、`typeof`/类型提升差异、VLA、可变参数、TLS 行为、`line.c` 非标准 `#line` 行号期望等）。
+- chibicc/test：41 项通过 26 项；编译失败 4（`asm`、`__va_area__`、全局地址初始化、computed goto），链接失败 1（`alloca`），运行失败 10（`_Alignas` 对齐、属性、位域布局、局部栈布局指针差、`typeof`/类型提升差异、VLA、可变参数、TLS 行为、`atomic.c` 中 `_Atomic` 左值自增/复合赋值尚非原子、`line.c` 非标准 `#line` 行号期望等）。
+
+本轮修复（M6 标准头：`stdatomic.h` 原子读改写与 `assert.h`）：
+
+- `stdatomic.h` 补齐 `atomic_fetch_add/sub/or/xor/and/nand(_explicit)`、`atomic_add/sub/or/xor/and/nand_fetch(_explicit)`、`atomic_exchange(_explicit)`、`atomic_compare_exchange_strong/weak(_explicit)`、`atomic_flag_test_and_set/clear(_explicit)`、`atomic_is_lock_free` 以及对应 GCC 风格 `__atomic_*` 入口。
+- 在非 PE（Linux ELF 与 macOS Mach-O）上，对读写操作使用翻译单元内静态 `pthread_mutex_t` 串行化，保证 `atomic_compare_exchange_*` 与读改写操作的原子性；PE 目标通过 `__SCC_PE__` 使用无锁最小实现，保持 Windows 构建与既有 PE compile/link-only 回归不引入未解析的 pthread 符号。
+- `pthread.h` 增加包含保护，允许 `pthread.h` 与 `stdatomic.h` 重复包含；`assert.h` 按 `NDEBUG` 切换，启用时在断言失败分支调用 `abort()`，不再恒为 `0`。
+- 新增回归 `tests/scc_suite/advanced/50_atomic_rmw.c`，覆盖算术/位运算读改写、返回旧值与返回新值、交换、成功/失败比较交换、`atomic_flag`、窄无符号类型截断及头文件重复包含；ELF 执行与 PE compile/link-only 均通过。
+- 影响：c-testsuite 保持 `220/220`；`tests/scc_suite` `64→65`；TinyCC `tests/tests2` `103→104/150`（`124_atomic_counter.c` 多线程原子计数通过，链接失败 `14→13`）；wacc 保持 `101/101`；chibicc `atomic.c` 由链接失败推进到运行失败，失败总数不变（链接失败 `2→1`、运行失败 `9→10`）；多套件合计 `514/576→516/577`；PE `run_scc_suite.sh` `74/78→75/79`（4 项既有 PE 限制不变）。
 
 本轮修复（M7/M8 参数作用域：数组形参边界可引用前序形参）：
 
