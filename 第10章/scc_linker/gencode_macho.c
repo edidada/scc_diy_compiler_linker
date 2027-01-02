@@ -26,6 +26,7 @@ Operand *optop;
 #define R_9  9
 #define R_10 10
 #define R_11 11
+#define R_15 15
 
 #define MACHO_PROLOG_SIZE 16
 #define MAX_TEMP_SLOTS 256
@@ -96,7 +97,7 @@ void macho_capture_operand(Operand *opd)
 
 static int slot_disp(int slot)
 {
-    return -8 * slot;
+    return -8 * (slot + 1);
 }
 
 static void emit_byte(unsigned char c)
@@ -607,7 +608,7 @@ static void emit_struct_addr_to_reg(Operand *opd, int reg)
         return;
     }
     if (v == SC_LOCAL) {
-        emit_lea(reg, R_BP, opd->value);
+        emit_lea(reg, R_15, opd->value);
         return;
     }
     emit_get_value_to_reg(opd, reg);
@@ -644,7 +645,7 @@ static void emit_get_addr_to_reg(Operand *opd, int reg)
         return;
     }
     if (v == SC_LOCAL) {
-        emit_lea(reg, R_BP, opd->value);
+        emit_lea(reg, R_15, opd->value);
         return;
     }
     if (v == SC_GLOBAL) {
@@ -687,7 +688,7 @@ static void emit_get_value_to_reg(Operand *opd, int reg)
         return;
     }
     if (v == SC_LOCAL) {
-        emit_lea(reg, R_BP, opd->value);
+        emit_lea(reg, R_15, opd->value);
         return;
     }
     if (opd->slot > 0) {
@@ -1253,9 +1254,9 @@ int load_1(int rc, Operand *opd)
     if (rc == REG_IRET && is_aggregate_type(&cur_func_ret_type)) {
         int align, size = type_size(&cur_func_ret_type, &align);
         emit_struct_addr_to_reg(opd, R_8);
-        emit_load_mem(R_9, R_BP, cur_sret_off, 8);
+        emit_load_mem(R_9, R_15, cur_sret_off, 8);
         emit_copy_bytes(R_8, R_9, size);
-        emit_load_mem(R_AX, R_BP, cur_sret_off, 8);
+        emit_load_mem(R_AX, R_15, cur_sret_off, 8);
         opd->r = SC_TEMP;
         return R_AX;
     }
@@ -1542,7 +1543,7 @@ void gen_invoke(int nb_args)
     }
 
     if (ret_sret) {
-        emit_lea(R_AX, R_BP, scc_call_sret_addr);
+        emit_lea(R_AX, R_15, scc_call_sret_addr);
         emit_mov_rr(arg_regs[sret_reg], R_AX);
     }
     if (use_va_buffer) {
@@ -1615,7 +1616,7 @@ void gen_prolog(Type *func_type)
     int reserved_gp = 0, sret_gp = -1, va_gp = -1;
 
     memset(slot_used, 0, sizeof(slot_used));
-    loc = -8 * MAX_TEMP_SLOTS;
+    loc = 0;
     func_begin_ind = ind;
     func_ret_sub = 0;
     ind += MACHO_PROLOG_SIZE;
@@ -1629,14 +1630,16 @@ void gen_prolog(Type *func_type)
     scc_va_base_off = 0;
 
     if (is_aggregate_type(&cur_func_ret_type)) {
-        loc = -calc_align(-(loc - 8), 8);
+        loc = calc_align(loc, 8);
         cur_sret_off = loc;
+        loc += 8;
         sret_gp = reserved_gp++;
     }
     if (cur_func_variadic) {
-        loc = -calc_align(-(loc - 8), 8);
+        loc = calc_align(loc, 8);
         cur_va_base_off = loc;
         scc_va_base_off = loc;
+        loc += 8;
         va_gp = reserved_gp++;
     }
 
@@ -1651,8 +1654,9 @@ void gen_prolog(Type *func_type)
             alloc_size = 8;
         if ((ps->type.t & T_BTYPE) == T_LDOUBLE && alloc_size < 16)
             alloc_size = 16;
-        loc = -calc_align(-(loc - alloc_size), align);
+        loc = calc_align(loc, align);
         p_offset[param_count] = loc;
+        loc += alloc_size;
         p_width[param_count] = p_is_struct[param_count] ? 8 : type_bytes(&ps->type);
         if (p_width[param_count] <= 0)
             p_width[param_count] = 1;
@@ -1660,7 +1664,7 @@ void gen_prolog(Type *func_type)
             p_width[param_count] = 16;
         p_bt[param_count] = ps->type.t & T_BTYPE;
         if ((ps->v & ~SC_PARAMS) != 0)
-            sym_push(ps->v & ~SC_PARAMS, &ps->type, SC_LOCAL | SC_LVAL, loc);
+            sym_push(ps->v & ~SC_PARAMS, &ps->type, SC_LOCAL | SC_LVAL, p_offset[param_count]);
         param_count++;
     }
 
@@ -1695,27 +1699,27 @@ void gen_prolog(Type *func_type)
     }
 
     if (sret_gp >= 0)
-        emit_store_mem(R_BP, cur_sret_off, 8, arg_regs[sret_gp]);
+        emit_store_mem(R_15, cur_sret_off, 8, arg_regs[sret_gp]);
     if (va_gp >= 0)
-        emit_store_mem(R_BP, cur_va_base_off, 8, arg_regs[va_gp]);
+        emit_store_mem(R_15, cur_va_base_off, 8, arg_regs[va_gp]);
 
     for (i = 0; i < param_count; i++) {
         int width = p_width[i];
         if (width <= 0)
             width = 1;
         if (p_kind[i] == 0) {
-            emit_store_mem(R_BP, p_offset[i], width, arg_regs[p_reg[i]]);
+            emit_store_mem(R_15, p_offset[i], width, arg_regs[p_reg[i]]);
         } else if (p_kind[i] == 1) {
             emit_xmm_to_rax_bits(p_reg[i], p_bt[i] == T_FLOAT);
-            emit_store_mem(R_BP, p_offset[i], width, R_AX);
+            emit_store_mem(R_15, p_offset[i], width, R_AX);
         } else {
             if (p_bt[i] == T_LDOUBLE) {
                 emit_lea(R_8, R_BP, 16 + p_stack_off[i]);
-                emit_lea(R_9, R_BP, p_offset[i]);
+                emit_lea(R_9, R_15, p_offset[i]);
                 emit_copy_bytes(R_8, R_9, 16);
             } else {
                 emit_load_mem(R_AX, R_BP, 16 + p_stack_off[i], 8);
-                emit_store_mem(R_BP, p_offset[i], width, R_AX);
+                emit_store_mem(R_15, p_offset[i], width, R_AX);
             }
         }
     }
@@ -1723,19 +1727,20 @@ void gen_prolog(Type *func_type)
     for (i = 0; i < param_count; i++) {
         if (!p_is_struct[i])
             continue;
-        emit_load_mem(R_8, R_BP, p_offset[i], 8);
-        emit_lea(R_9, R_BP, p_offset[i]);
+        emit_load_mem(R_8, R_15, p_offset[i], 8);
+        emit_lea(R_9, R_15, p_offset[i]);
         emit_copy_bytes(R_8, R_9, p_size[i]);
     }
 }
 
 void gen_epilog(void)
 {
-    int frame = calc_align(-loc, 16);
+    int frame = calc_align(loc + 8 * MAX_TEMP_SLOTS, 16) + 8;
     unsigned char *p;
     int i;
 
-    /* mov rsp, rbp; pop rbp; ret */
+    /* Restore r15, then mov rsp, rbp; pop rbp; ret */
+    emit_load_mem(R_15, R_BP, -8, 8);
     emit_byte(0x48);
     emit_byte(0x89);
     emit_byte(0xEC);
@@ -1746,12 +1751,14 @@ void gen_epilog(void)
     p = (unsigned char *)(sec_text->data + func_begin_ind);
     p[0] = 0x55;             /* push rbp */
     p[1] = 0x48; p[2] = 0x89; p[3] = 0xE5; /* mov rbp, rsp */
-    p[4] = 0x48; p[5] = 0x81; p[6] = 0xEC; /* sub rsp, imm32 */
-    p[7] = (unsigned char)(frame & 0xff);
-    p[8] = (unsigned char)((frame >> 8) & 0xff);
-    p[9] = (unsigned char)((frame >> 16) & 0xff);
-    p[10] = (unsigned char)((frame >> 24) & 0xff);
-    for (i = 11; i < MACHO_PROLOG_SIZE; i++)
+    p[4] = 0x41; p[5] = 0x57; /* push r15 */
+    p[6] = 0x48; p[7] = 0x81; p[8] = 0xEC; /* sub rsp, imm32 */
+    p[9] = (unsigned char)(frame & 0xff);
+    p[10] = (unsigned char)((frame >> 8) & 0xff);
+    p[11] = (unsigned char)((frame >> 16) & 0xff);
+    p[12] = (unsigned char)((frame >> 24) & 0xff);
+    p[13] = 0x49; p[14] = 0x89; p[15] = 0xE7; /* mov r15, rsp */
+    for (i = 16; i < MACHO_PROLOG_SIZE; i++)
         p[i] = 0x90;
 }
 
@@ -1888,7 +1895,7 @@ void init_variable(Type *type, Section *sec, int c, int v)
                 }
                 if (!addr_ready)
                     emit_get_value_to_reg(optop, R_AX);
-                emit_lea(R_CX, R_BP, c);
+                emit_lea(R_CX, R_15, c);
                 emit_mov_imm64(R_DX, (unsigned long long)(long long)count);
                 loop_start = ind;
                 emit_load_mem8(R_11, R_AX, 0);
@@ -1938,8 +1945,9 @@ Section *allocate_storage(Type *type, int r, int has_init, int v, int *addr)
     }
 
     if ((r & SC_VALMASK) == SC_LOCAL) {
-        loc = -calc_align(-(loc - size), align);
+        loc = calc_align(loc, align);
         *addr = loc;
+        loc += size;
     } else {
         if (has_init == 1)
             sec = sec_data;
@@ -1988,7 +1996,7 @@ void gen_builtin_va_arg(Type *ty)
         size = type_size(ty, &align);
         allocate_storage(ty, SC_LOCAL, 0, 0, &addr);
         emit_mov_rr(R_8, R_10);
-        emit_lea(R_9, R_BP, addr);
+        emit_lea(R_9, R_15, addr);
         emit_copy_bytes(R_8, R_9, size);
     } else {
         emit_load_mem_typed(R_8, R_10, 0, type_bytes(ty), type_is_unsigned(ty));

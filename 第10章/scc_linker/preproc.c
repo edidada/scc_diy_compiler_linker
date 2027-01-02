@@ -1008,9 +1008,16 @@ static const char *builtin_header(const char *name){
         "int close(int fd);\nlong read(int fd, void *b, unsigned long n);\nlong write(int fd, const void *b, unsigned long n);\n"
         "void _exit(int c);\nchar *getcwd(char *b, unsigned long n);\n";
     if(!strcmp(name,"signal.h")) return
-        "typedef int sig_atomic_t;\ntypedef unsigned long sigset_t;\n"
+        "typedef int sig_atomic_t;\n"
         "typedef void (*sighandler_t)(int);\n#define SIGCHLD 17\n#define SIGUSR1 10\n#define SIGINT 2\n#define SIGTERM 15\n"
-        "#define SIG_SETMASK 2\nstruct sigaction { sighandler_t sa_handler; sigset_t sa_mask; int sa_flags; };\n"
+        "#if defined(__SCC_ELF__)\n"
+        "typedef struct { unsigned long __val[16]; } sigset_t;\n"
+        "struct sigaction { sighandler_t sa_handler; sigset_t sa_mask; int sa_flags; void (*sa_restorer)(void); };\n"
+        "#else\n"
+        "typedef unsigned long sigset_t;\n"
+        "struct sigaction { sighandler_t sa_handler; sigset_t sa_mask; int sa_flags; };\n"
+        "#endif\n"
+        "#define SIG_BLOCK 0\n#define SIG_UNBLOCK 1\n#define SIG_SETMASK 2\n"
         "int sigemptyset(sigset_t *s);\nint sigaddset(sigset_t *s, int sig);\nint sigismember(const sigset_t *s, int sig);\n"
         "int sigaction(int sig, const struct sigaction *a, struct sigaction *o);\nint sigprocmask(int how, const sigset_t *s, sigset_t *o);\n"
         "int kill(int pid, int sig);\n";

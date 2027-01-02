@@ -14,19 +14,26 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 65 | 65 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 66 | 66 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 104 | 16 | 13 | 17 | 3 |
+| `tinycc/tests/tests2` | 150 | 105 | 16 | 13 | 16 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| `chibicc/test` | 41 | 26 | 4 | 1 | 10 | 0 |
-| **合计** | **577** | **516** | **20** | **14** | **27** | **3** |
+| `chibicc/test` | 41 | 27 | 4 | 1 | 9 | 0 |
+| **合计** | **578** | **519** | **20** | **14** | **25** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
-- tinycc/tests2：输出不匹配（17，含 `33_ternary_op.c` 运行值已一致但期望含 TinyCC 告警行，以及 `102_alignas.c` 的 `_Alignas` 实际对齐语义、`cleanup`/构造器/backtrace/VLA 重用/浮点字面量、`161_vla.c` 的运行时 VLA `sizeof` 尺寸、`144_tls.c` 的线程局部存储行为差异等）、链接失败（13，含 `113_btdll.c` 缺 `tcc_backtrace`、`117_builtins.c` 缺内建字符串函数与 `alloca`，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、无效类型标识符（6，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、`asm` 未声明（2）、其余编译/类型错误若干（含 computed goto/label、复合字面量、缺头文件等；参数边界引用前序形参已不再报未声明；`124_atomic_counter.c` 已通过）。
+- tinycc/tests2：输出不匹配（15，含 `33_ternary_op.c` 运行值已一致但期望含 TinyCC 告警行，以及 `102_alignas.c` 的 `_Alignas` 实际对齐语义、`cleanup`/构造器/backtrace/VLA 重用/浮点字面量、`161_vla.c` 的运行时 VLA `sizeof` 尺寸、`144_tls.c` 的线程局部存储行为差异等）、链接失败（13，含 `113_btdll.c` 缺 `tcc_backtrace`、`117_builtins.c` 缺内建字符串函数与 `alloca`，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、无效类型标识符（6，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、`asm` 未声明（2）、其余编译/类型错误若干（含 computed goto/label、复合字面量、缺头文件等；参数边界引用前序形参已不再报未声明；`124_atomic_counter.c` 已通过）。
 - wacc：全部 101 个 valid 用例通过，无失败。
-- chibicc/test：41 项通过 26 项；编译失败 4（`asm`、`__va_area__`、全局地址初始化、computed goto），链接失败 1（`alloca`），运行失败 10（`_Alignas` 对齐、属性、位域布局、局部栈布局指针差、`typeof`/类型提升差异、VLA、可变参数、TLS 行为、`atomic.c` 中 `_Atomic` 左值自增/复合赋值尚非原子、`line.c` 非标准 `#line` 行号期望等）。
+- chibicc/test：41 项通过 27 项；编译失败 4（`asm`、`__va_area__`、全局地址初始化、computed goto），链接失败 1（`alloca`），运行失败 9（`_Alignas` 对齐、属性、位域布局、局部帧布局指针差、`typeof`/类型提升差异、VLA、可变参数、TLS 行为、`atomic.c` 中 `_Atomic` 左值自增/复合赋值尚非原子、`line.c` 非标准 `#line` 行号期望等；`pointer.c` 已通过）。
+
+本轮修复（M7/M8 局部帧布局与外层调用约定：顺序局部槽、栈对齐与信号头 ABI）：
+
+- x86_64 后端改用独立局部基址寄存器 `R15`，函数序言保存旧 `R15`，局部变量、形参、返回/可变参数暂存与聚合临时量按声明顺序由低地址向高地址分配；临时运算槽改为独立 `RBP` 负向区域，避免与局部区和保存的 `R15` 重叠，同时保持调用前 `RSP` 16 字节对齐。修复 chibicc `pointer.c` 的局部对象连续地址与指针运算检查，并修复 `122_vla_reuse.c` 的局部数组复用检查，保持递归、7 参数寄存器/栈混合调用及外部 `printf` 调用正常。
+- Linux ELF 的 `signal.h` 将 `sigset_t` 修正为 128 字节并与 glibc `struct sigaction` 字段布局（handler/sa_mask/sa_flags/sa_restorer）对齐，稳定 TinyCC `114_bound_signal.c` 的 `sigaction`/`sigprocmask` 行为；PE/Mach-O 保留原有最小声明以兼容跨平台构建。
+- 新增回归 `tests/scc_suite/advanced/51_local_frame_calls.c`，覆盖 x86_64 相邻局部对象地址差、局部指针读写、递归调用、参数混合调用及外部可变参数 `printf`；ELF 执行与 PE compile/link-only 均通过。
+- 影响：c-testsuite 保持 `220/220`；`tests/scc_suite` `65→66`；TinyCC `tests/tests2` `104→105/150`（`122_vla_reuse.c` 通过，`114_bound_signal.c` 稳定通过；`79_vla_continue.c` 仍因既有 VLA 缺口超时，输出失败 `17→15`、运行失败 `0→1`）；wacc 保持 `101/101`；chibicc `26→27/41`（`pointer.c` 通过，运行失败 `10→9`）；多套件合计 `516/577→519/578`；PE `run_scc_suite.sh` `75/79→76/80`（4 项既有 PE 限制不变）。
 
 本轮修复（M6 标准头：`stdatomic.h` 原子读改写与 `assert.h`）：
 
