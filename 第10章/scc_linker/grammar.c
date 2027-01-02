@@ -4832,6 +4832,8 @@ typedef struct FuncLabel
 	int defined;
 	int offset;
 	int chain;
+	int has_addr_sym;
+	Symbol addr_sym;
 } FuncLabel;
 
 typedef struct SwitchCase
@@ -4874,7 +4876,37 @@ static FuncLabel *find_or_add_label(int name)
 	func_labels[func_label_count].defined = 0;
 	func_labels[func_label_count].offset = 0;
 	func_labels[func_label_count].chain = 0;
+	func_labels[func_label_count].has_addr_sym = 0;
+	memset(&func_labels[func_label_count].addr_sym, 0,
+	       sizeof(Symbol));
 	return &func_labels[func_label_count++];
+}
+
+/* Create (or reuse) a local text symbol for the address of a GNU label.
+ * The symbol starts at the label's current offset (0 if it is still
+ * forward-referenced) and is refreshed when the label is defined. */
+static Symbol *label_address_symbol(FuncLabel *l)
+{
+	static int label_sym_seq = 0;
+	char uniq[192];
+	const char *nm;
+	if (l->has_addr_sym)
+		return &l->addr_sym;
+	nm = get_tkstr(l->name);
+	if (!nm)
+		nm = "label";
+	snprintf(uniq, sizeof(uniq), "__scc_label_%d_%s",
+	         ++label_sym_seq, nm);
+	memset(&l->addr_sym, 0, sizeof(Symbol));
+	l->addr_sym.v = tkword_insert(uniq)->tkcode;
+	l->addr_sym.type = char_pointer_type;
+	l->addr_sym.r = SC_GLOBAL | SC_SYM;
+	l->addr_sym.c = 0;
+	l->has_addr_sym = 1;
+	coffsym_add_update(&l->addr_sym, l->defined ? l->offset : 0,
+	                   sec_text->index, CST_NOTFUNC,
+	                   IMAGE_SYM_CLASS_STATIC);
+	return &l->addr_sym;
 }
 
 static void goto_statement(void)
@@ -4882,6 +4914,15 @@ static void goto_statement(void)
 	int name;
 	FuncLabel *l;
 	get_token();
+	if (token == TK_STAR)
+	{
+		/* GNU computed goto: goto *expr; */
+		get_token();
+		expression();
+		gen_jmp_indirect();
+		skip(TK_SEMICOLON);
+		return;
+	}
 	if (token < TK_IDENT)
 		expect("标签名");
 	name = token;
@@ -4903,6 +4944,9 @@ static void label_statement(int *bsym, int *csym)
 	l = find_or_add_label(name);
 	l->defined = 1;
 	l->offset = ind;
+	if (l->has_addr_sym)
+		coffsym_add_update(&l->addr_sym, ind, sec_text->index,
+		                   CST_NOTFUNC, IMAGE_SYM_CLASS_STATIC);
 	backpatch(l->chain, ind);
 	l->chain = 0;
 	statement(bsym, csym);
@@ -6064,6 +6108,19 @@ void unary_expression()
 {
     switch(token) 
 	{
+	case TK_AND_AND:
+		/* GNU label address: &&label. */
+		get_token();
+		if (token < TK_IDENT)
+			expect("标签名");
+		{
+			FuncLabel *l = find_or_add_label(token);
+			Symbol *ls = label_address_symbol(l);
+			get_token();
+			operand_push(&char_pointer_type, SC_GLOBAL | SC_SYM, 0);
+			optop->sym = ls;
+		}
+		break;
    	case TK_AND:
         get_token();
         unary_expression();

@@ -425,3 +425,10 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 - 预处理器内置头新增 `windows.h`：定义 `PVOID`/`LPVOID`/`ULONG_PTR`，提供 `InterlockedExchangePointer`、`InterlockedCompareExchangePointer` 及 Acquire/Release 版本到静态辅助实现的宏，所有 SCC 目标（ELF/Mach-O/PE）均可解析该平台头。
 - 新增回归 `tests/scc_suite/advanced/62_windows_header_interlocked.c`，覆盖指针交换、成功/失败比较交换及 Acquire/Release 别名；非 SCC oracle 分支使用等价本地回退实现，PE 下通过 compile/link-only 验证。
 - 影响：TinyCC `145_winarm64_interlocked.c` 通过（`111→112/150`，`compile_fail` `13→12`）；`tests/scc_suite` `76→77`；c-testsuite 保持 `220/220`；wacc `101/101`、chibicc `31/41`；多套件合计 `539/588→541/589`（91.9%）；PE `run_scc_suite.sh` `86/90→87/91`（4 项既有 PE 限制不变）。
+
+本轮修复（M8 控制流与运算符：GNU `&&label` 计算跳转与浮点自增自减）：
+
+- 语法与代码生成支持 GNU 标签地址 `&&label`、计算跳转 `goto *expr`：为标签生成所在 `.text` 的本地符号并绑定地址重定位，前向/后向标签及静态局部标签地址表均可解析；更新标签定义时回填符号位置，ELF/Mach-O 共用后端与 PE 后端分别生成 `jmp *%rax` / `FF /4`。
+- 修复 `float`/`double` 后缀与前后缀 `++`/`--`：不再按整数位模式加减，改用 SSE `addss/addsd`、`subss/subsd` 与 1.0 常量，保留后缀自增/自减旧值语义。
+- 新增回归 `tests/scc_suite/advanced/63_computed_goto_incdec.c`，覆盖前向计算跳转、静态标签地址表、重复标签跳转以及 double/float 后缀与前缀自增自减。
+- 影响：chibicc `control.c` 通过（`31→32/41`）；TinyCC `119_random_stuff.c` 通过且 `90_struct-init.c` 由编译失败推进到运行输出阶段（`112→113/150`，`compile_fail` `12→10`）；c-testsuite 保持 `220/220`；wacc `101/101`；`tests/scc_suite` 新增回归后 `78/78`；多套件合计 `541/589→544/590`（92.2%）；PE 构建成功，PE 回归 `88/92`（4 项既有 PE 限制不变，新增回归 compile/link-only 通过）。

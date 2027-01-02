@@ -786,6 +786,15 @@ int gen_jmpforward(int t)
     return makelist(t);;
 }
 
+void gen_jmp_indirect(void)
+{
+    int r = load_1(REG_ANY, optop);
+    /* FF /4 JMP r/m32 */
+    gen_opcode1(0xff);
+    gen_opcode1(0xe0 + r);
+    operand_pop();
+}
+
 /*********************************************************** 
  * 功能:	生成向低地址跳转指令，跳转地址已确定
  * a:		跳转到的目标地址

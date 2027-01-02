@@ -1232,6 +1232,14 @@ void gen_jmpbackword(int a)
     emit_u32((unsigned int)(a - (f + 4)));
 }
 
+void gen_jmp_indirect(void)
+{
+    emit_get_value_to_reg(optop, R_AX);
+    emit_byte(0xFF);
+    emit_byte(0xE0); /* jmp *%rax */
+    operand_pop();
+}
+
 int gen_jcc(int t)
 {
     int f, cc;
@@ -1856,6 +1864,7 @@ void gen_incdec_lvalue(int delta, int is_post)
 {
     Operand *opd = optop;
     Type type = opd->type;
+    int bt = type.t & T_BTYPE;
     int step = delta;
     int old_slot = 0;
     if ((type.t & T_BTYPE) == T_PTR)
@@ -1866,8 +1875,22 @@ void gen_incdec_lvalue(int delta, int is_post)
         old_slot = alloc_temp_slot();
         emit_store_slot(old_slot, R_AX);
     }
-    emit_mov_imm64(R_CX, (unsigned long long)(long long)step);
-    emit_add_rr(R_AX, R_CX);
+    if (bt == T_FLOAT || bt == T_DOUBLE)
+    {
+        int single = (bt == T_FLOAT);
+        emit_rax_bits_to_xmm(0, single);
+        emit_mov_imm64(R_AX, single ? 0x3f800000ULL
+                                    : 0x3ff0000000000000ULL);
+        emit_rax_bits_to_xmm(1, single);
+        emit_sse_binop(delta >= 0 ? 0x58 : 0x5C,
+                       single ? 0xF3 : 0xF2, 0, 1);
+        emit_xmm_to_rax_bits(0, single);
+    }
+    else
+    {
+        emit_mov_imm64(R_CX, (unsigned long long)(long long)step);
+        emit_add_rr(R_AX, R_CX);
+    }
     emit_get_addr_to_reg(opd, R_10);
     if (opd->bit_width > 0)
         emit_bitfield_store(R_10, R_AX, opd->bit_width, opd->bit_offset);

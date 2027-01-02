@@ -54,6 +54,7 @@
 - M7/M8 条件运算符与泛型选择补充（函数指示符与数组在条件表达式/逗号表达式中退化、void 指针与对象指针按空指针常量选择并合并限定符、不完整数组指针复合类型补全、强制转换去除顶层限定符、`_Generic` 控制表达式不求值、位域宽度解析完整常量表达式）后：c-testsuite 保持 `220/220`；`tests/scc_suite` `58→59`；TinyCC tests2 `101→102/150`（`94_generic.c` 通过，编译失败 `21→19`；`33_ternary_op.c` 运行输出已与期望值一致，仅因期望文件包含 TinyCC 自身告警行仍计输出不匹配）；wacc `101/101`；chibicc `24/41`；多套件合计 `504/570→506/571`；PE `run_scc_suite.sh` `68/72→69/73`（4 项既有 PE 限制不变）。
 
 - M6 标准头补充（内置最小 `windows.h`，提供 `PVOID`/`ULONG_PTR` 与 `InterlockedExchangePointer`/`InterlockedCompareExchangePointer` 及 Acquire/Release 别名）后：c-testsuite 保持 `220/220`；`tests/scc_suite` 76→77；TinyCC tests2 111→112（`145_winarm64_interlocked.c` 通过，编译失败 13→12）；wacc 101/101；chibicc 31/41；多套件合计 `539/588→541/589`；PE `run_scc_suite.sh` 86/90→87/91（4 项既有 PE 限制不变）。
+- M8 控制流与运算符补充（GNU `&&label` 标签地址、`goto *expr` 计算跳转与前向标签静态地址表重定位、`float`/`double` 前后缀自增自减改用 SSE 加减 1.0）后：c-testsuite 保持 `220/220`；`tests/scc_suite` 77→78；TinyCC tests2 112→113（`119_random_stuff.c` 通过，`90_struct-init.c` 编译失败推进到输出阶段，编译失败 12→10）；wacc 101/101；chibicc 31→32/41（`control.c` 通过）；多套件合计 `541/589→544/590`；PE `run_scc_suite.sh` 87/91→88/92（4 项既有 PE 限制不变）。
 
 ## 里程碑
 

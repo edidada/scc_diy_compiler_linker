@@ -636,6 +636,7 @@ void spill_reg(int r);
 void spill_regs();
 int gen_jmpforward(int t);
 void gen_jmpbackword(int a);
+void gen_jmp_indirect(void);
 
 void gen_prefix(char opcode);
 int allocate_reg(int rc);
