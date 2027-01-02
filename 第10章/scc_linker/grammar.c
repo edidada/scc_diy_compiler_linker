@@ -2072,6 +2072,7 @@ void struct_declaration(int *maxalign,int *offset,Symbol ***ps)
 					(group_union && !first_child);
 				copy->anon_group = gid;
 				copy->anon_group_union = group_union;
+				copy->bit_width = cs->bit_width;
 				**ps = copy;
 				*ps = &copy->next;
 				first_child = 0;
@@ -2137,6 +2138,8 @@ void struct_declaration(int *maxalign,int *offset,Symbol ***ps)
 				*offset += size;
 			}
 			ss = sym_push(v | SC_MEMBER, &type1, 0, here_off);
+			if (is_bitfield && bit_width > 0 && bit_width <= 64)
+				ss->bit_width = (int)bit_width;
 			**ps = ss;
 			*ps = &ss->next;
 		}
@@ -3589,6 +3592,116 @@ void expression()
 
 
 /***********************************************************
+ * 条件运算符 ?: 的分支类型合并：数组退化为指针，
+ * 整数分支按位域宽度/整型提升后做常规算术转换，
+ * 含浮点的分支按精度提升。
+ **********************************************************/
+static int cond_is_arith(const Type *t)
+{
+	int bt = t->t & T_BTYPE;
+	return bt == T_INT || bt == T_CHAR || bt == T_SHORT || bt == T_LONG ||
+	       bt == T_FLOAT || bt == T_DOUBLE || bt == T_LDOUBLE;
+}
+
+static void cond_promote_int(const Type *t, int bit_width, int *width, int *is_unsigned)
+{
+	int bt = t->t & T_BTYPE;
+	if (bit_width > 0) {
+		if (bit_width < 32) {
+			*width = 4;
+			*is_unsigned = 0;
+		} else if (bit_width == 32) {
+			*width = 4;
+			*is_unsigned = 1;
+		} else {
+			*width = 8;
+			*is_unsigned = (t->t & T_QUNSIGNED) ? 1 : 0;
+		}
+		return;
+	}
+	if (bt == T_CHAR || bt == T_SHORT) {
+		*width = 4;
+		*is_unsigned = 0;
+	} else if (bt == T_LONG || (t->t & T_QLONGLONG)) {
+		*width = 8;
+		*is_unsigned = (t->t & T_QUNSIGNED) ? 1 : 0;
+	} else {
+		*width = 4;
+		*is_unsigned = (bt == T_INT && (t->t & T_QUNSIGNED)) ? 1 : 0;
+	}
+}
+
+static void cond_decay_type(Type *in, Type *out)
+{
+	*out = *in;
+	if (out->t & T_ARRAY) {
+		out->t = T_PTR;
+		if (!out->ref) {
+			mk_pointer(out);
+		} else {
+			Type p;
+			p.t = T_PTR;
+			p.ref = out->ref;
+			/* 数组符号的 ref 是元素类型，直接复用即可 */
+			*out = p;
+		}
+	}
+}
+
+static void cond_common_type(Type *in1, int bw1, Type *in2, int bw2, Type *out)
+{
+	Type a, b;
+	int ba, bb;
+	cond_decay_type(in1, &a);
+	cond_decay_type(in2, &b);
+	ba = a.t & T_BTYPE;
+	bb = b.t & T_BTYPE;
+	if (cond_is_arith(&a) && cond_is_arith(&b)) {
+		if (ba == T_LDOUBLE || bb == T_LDOUBLE) {
+			out->t = T_LDOUBLE;
+			out->ref = NULL;
+		} else if (ba == T_DOUBLE || bb == T_DOUBLE) {
+			out->t = T_DOUBLE;
+			out->ref = NULL;
+		} else if (ba == T_FLOAT || bb == T_FLOAT) {
+			out->t = T_FLOAT;
+			out->ref = NULL;
+		} else {
+			int w1, w2, u1, u2, w, u;
+			cond_promote_int(&a, bw1, &w1, &u1);
+			cond_promote_int(&b, bw2, &w2, &u2);
+			if (w1 > w2) { w = w1; u = u1; }
+			else if (w2 > w1) { w = w2; u = u2; }
+			else { w = w1; u = u1 || u2; }
+			out->t = (w == 8 ? T_LONG : T_INT) | (u ? T_QUNSIGNED : 0);
+			out->ref = NULL;
+		}
+		return;
+	}
+	if (ba == T_FUNC || bb == T_FUNC) {
+		/* 函数指示符与 void* 混合时保留函数类型，保持 GNU 条件调用可用。 */
+		*out = (ba == T_FUNC) ? a : b;
+		return;
+	}
+	if (ba == T_PTR || bb == T_PTR) {
+		if (ba == T_PTR && bb == T_PTR) {
+			int av = (a.ref == NULL || (a.ref->type.t & T_BTYPE) == T_VOID);
+			int bv = (b.ref == NULL || (b.ref->type.t & T_BTYPE) == T_VOID);
+			if (av && !bv)
+				*out = a;
+			else if (bv && !av)
+				*out = b;
+			else
+				*out = a;
+		} else {
+			*out = (ba == T_PTR) ? a : b;
+		}
+		return;
+	}
+	*out = a;
+}
+
+/***********************************************************
  * 功能:	解析条件运算符表达式
  *
  * <conditional_expression>::=<logical_or_expression>
@@ -3596,35 +3709,40 @@ void expression()
  **********************************************************/
 void conditional_expression()
 {
-    Type result;
-    int jfalse, jend, addr;
+    Type t1, t2, result;
+    int jfalse, jend, jtrue, addr1, addr;
+    int bw1, bw2;
     logical_or_expression();
     if (token != TK_QUESTION)
         return;
     jfalse = gen_jcc(0);
     get_token();
     expression();
-    result = optop->type;
-    if (result.t & T_ARRAY) {
-        Type ptype;
-        ptype = result;
-        ptype.t = T_PTR;
-        mk_pointer(&ptype);
-        result = ptype;
-    } else if ((result.t & T_BTYPE) == T_CHAR ||
-               (result.t & T_BTYPE) == T_SHORT) {
-        /* 条件运算符对 char/short 分支做整型提升 */
-        result.t = T_INT;
-    }
+    t1 = optop->type;
+    bw1 = optop->bit_width;
+    cond_decay_type(&t1, &t1);
+    allocate_storage(&t1, SC_LOCAL, 0, 0, &addr1);
+    operand_push(&t1, SC_LOCAL | SC_LVAL, addr1);
+    operand_swap();
+    store0_1();
+    operand_pop();
+    jtrue = gen_jmpforward(0);
+    backpatch(jfalse, ind);
+    skip(TK_COLON);
+    conditional_expression();
+    t2 = optop->type;
+    bw2 = optop->bit_width;
+    cond_common_type(&t1, bw1, &t2, bw2, &result);
+    gen_cast(&result);
     allocate_storage(&result, SC_LOCAL, 0, 0, &addr);
     operand_push(&result, SC_LOCAL | SC_LVAL, addr);
     operand_swap();
     store0_1();
     operand_pop();
     jend = gen_jmpforward(0);
-    backpatch(jfalse, ind);
-    skip(TK_COLON);
-    conditional_expression();
+    backpatch(jtrue, ind);
+    operand_push(&t1, SC_LOCAL | SC_LVAL, addr1);
+    gen_cast(&result);
     operand_push(&result, SC_LOCAL | SC_LVAL, addr);
     operand_swap();
     store0_1();
@@ -4091,6 +4209,7 @@ void postfix_expression()
             gen_op(TK_PLUS);  //执行后optop->value记忆了成员地址
             /* 变换类型为成员变量数据类型 */
             optop->type = s->type;
+            optop->bit_width = s->bit_width;
             /* 数组变量不能充当左值 */
             if (!(optop->type.t & T_ARRAY)) 
 			{
@@ -4670,6 +4789,7 @@ void primary_expression()
 		 }
 		r = s->r;
 		operand_push(&s->type, r, s->c);
+		optop->bit_width = s->bit_width;
         /* 符号引用，操作数必须记录符号地址 */		
         if (optop->r & SC_SYM) 
 		{   

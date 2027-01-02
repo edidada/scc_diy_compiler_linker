@@ -510,7 +510,7 @@ static void emit_load_slot(int slot, int reg);
 static void emit_get_addr_to_reg(Operand *opd, int reg);
 static void emit_get_value_to_reg(Operand *opd, int reg);
 
-static int type_is_unsigned(Type *t)
+static int type_is_unsigned(const Type *t)
 {
     return (t->t & T_QUNSIGNED) != 0;
 }
@@ -868,27 +868,60 @@ static int pointed_size(Type *t)
     return type_size(pointed_type(t), &align);
 }
 
-static void common_arith_type(Type *t1, Type *t2, int op, int *width, int *is_unsigned)
+/* C 整型提升：先按位域宽度/基础类型提升到 int 或 unsigned int，
+ * 再由常规算术转换合并两个操作数。 */
+static void promote_int_type(const Type *t, int bit_width, int *width, int *is_unsigned)
 {
-    int b1 = t1->t & T_BTYPE;
-    int b2 = t2->t & T_BTYPE;
-    int l1, l2, u1, u2;
-    if (op == TK_SHL || op == TK_SHR) {
-        l1 = (b1 == T_LONG) || (t1->t & T_QLONGLONG);
-        *width = l1 ? 8 : 4;
-        *is_unsigned = (b1 == T_INT || l1) && type_is_unsigned(t1);
+    int bt = t->t & T_BTYPE;
+    if (bit_width > 0) {
+        if (bit_width < 32) {
+            *width = 4;
+            *is_unsigned = 0;
+            return;
+        }
+        if (bit_width == 32) {
+            *width = 4;
+            *is_unsigned = 1;
+            return;
+        }
+        *width = 8;
+        *is_unsigned = type_is_unsigned(t) ? 1 : 0;
         return;
     }
-    l1 = (b1 == T_LONG) || (t1->t & T_QLONGLONG);
-    l2 = (b2 == T_LONG) || (t2->t & T_QLONGLONG);
-    u1 = type_is_unsigned(t1);
-    u2 = type_is_unsigned(t2);
-    if (l1 || l2) {
-        *width = 8;
-        *is_unsigned = (l1 && u1) || (l2 && u2);
-    } else {
+    if (bt == T_CHAR || bt == T_SHORT) {
         *width = 4;
-        *is_unsigned = (b1 == T_INT && u1) || (b2 == T_INT && u2);
+        *is_unsigned = 0;
+        return;
+    }
+    if (bt == T_LONG || (t->t & T_QLONGLONG)) {
+        *width = 8;
+        *is_unsigned = type_is_unsigned(t) ? 1 : 0;
+        return;
+    }
+    *width = 4;
+    *is_unsigned = (bt == T_INT && type_is_unsigned(t)) ? 1 : 0;
+}
+
+static void common_arith_type(const Type *t1, int bw1, const Type *t2, int bw2,
+                              int op, int *width, int *is_unsigned)
+{
+    int w1, w2, u1, u2;
+    promote_int_type(t1, bw1, &w1, &u1);
+    if (op == TK_SHL || op == TK_SHR) {
+        *width = w1;
+        *is_unsigned = u1;
+        return;
+    }
+    promote_int_type(t2, bw2, &w2, &u2);
+    if (w1 > w2) {
+        *width = w1;
+        *is_unsigned = u1;
+    } else if (w2 > w1) {
+        *width = w2;
+        *is_unsigned = u2;
+    } else {
+        *width = w1;
+        *is_unsigned = u1 || u2;
     }
 }
 
@@ -942,6 +975,7 @@ static void gen_op_float(int op, Type *rt)
         lhs->r = SC_TEMP;
         lhs->sym = NULL;
     }
+    lhs->bit_width = 0;
     emit_store_slot(lhs->slot, R_AX);
     operand_pop();
 }
@@ -1095,7 +1129,9 @@ void gen_op(int op)
         }
     } else {
         llflag = (optop[-1].type.t | optop[0].type.t) & T_QLONGLONG;
-        common_arith_type(&optop[-1].type, &optop[0].type, op, &width, &is_unsigned);
+        common_arith_type(&optop[-1].type, optop[-1].bit_width,
+                          &optop[0].type, optop[0].bit_width,
+                          op, &width, &is_unsigned);
         gen_opi(op, is_unsigned, width);
         if (op >= TK_EQ && op <= TK_GEQ) {
             optop->type.t = T_INT;
@@ -1104,6 +1140,7 @@ void gen_op(int op)
         } else {
             optop->type.t = T_INT | (is_unsigned ? T_QUNSIGNED : 0);
         }
+        optop->bit_width = 0;
     }
 }
 
@@ -1122,6 +1159,7 @@ void gen_cast(Type *ct)
     emit_store_slot(optop->slot, R_AX);
     optop->r = SC_TEMP;
     optop->type = *ct;
+    optop->bit_width = 0;
 }
 
 int load_1(int rc, Operand *opd)

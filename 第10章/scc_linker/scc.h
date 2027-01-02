@@ -262,6 +262,7 @@ typedef struct Symbol
     int init_skip;              // 匿名联合体非首成员：仅参与成员查找，不参与顺序初始化
     int anon_group;             // 匿名结构体/联合体展开成员的分组编号，0 表示普通成员
     int anon_group_union;       // 该匿名分组成员是否来自 union
+    int bit_width;              // 位域宽度，0 表示普通成员
 } Symbol;
 
 extern Type char_pointer_type, int_type,default_func_type;
@@ -553,6 +554,7 @@ typedef struct Operand
     long long value;        // 常量值，适用于SC_GLOBAL
     struct Symbol *sym;     // 符号，适用于(SC_SYM | SC_GLOBAL)
     int slot;               // Mach-O 后端临时槽位编号
+    int bit_width;          // 表达式为位域时的位宽，0 表示非位域
 } Operand;
 
 void operand_push(Type *type, int r, long long value);

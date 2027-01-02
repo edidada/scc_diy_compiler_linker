@@ -10,23 +10,31 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，M7/M8 声明说明符与类型内建轮后）：
+当前基线（macos 分支，整型提升与条件运算符轮后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 48 | 48 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 49 | 49 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 100 | 24 | 13 | 13 | 3 |
+| `tinycc/tests/tests2` | 150 | 101 | 24 | 13 | 12 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
 | `chibicc/test` | 41 | 17 | 9 | 3 | 12 | 0 |
-| **合计** | **560** | **486** | **33** | **16** | **25** | **3** |
+| **合计** | **561** | **488** | **33** | **16** | **24** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
-- tinycc/tests2：输出不匹配（13，剩余为 `cleanup`/构造器/backtrace/VLA 重用/位域提升等真实差异）、链接失败（13，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、缺少标识符或常量（4）、无效类型标识符（4，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、未声明 `'n'`（2，VLA 参数作用域/类型）、其余编译/类型错误若干（含 `__FUNCTION__`、`size_t`、computed goto/label、复合字面量等）。
+- tinycc/tests2：输出不匹配（12，剩余为 `cleanup`/构造器/backtrace/VLA 重用/浮点字面量等真实差异）、链接失败（13，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、缺少标识符或常量（4）、无效类型标识符（4，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、未声明 `'n'`（2，VLA 参数作用域/类型）、其余编译/类型错误若干（含 `__FUNCTION__`、`size_t`、computed goto/label、复合字面量等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
-- chibicc/test：41 项通过 17 项（本轮新增 `builtin.c`、`compat.c`、`const.c`、`extern.c`、`offsetof.c`、`typedef.c`）；编译失败 9（GNU `?:` 省略中间值、`asm`、`__va_area__`、复合字面量常量初始化、`# 200` 行标记等），链接失败 3（`alloca`、原子符号、common 重复定义），运行失败 12（`_Alignas` 对齐、属性、位域布局、`_Bool` 语义、`typeof`/类型提升差异、语句表达式 `sizeof` 副作用、VLA、可变参数、TLS 行为等）。
+- chibicc/test：41 项通过 17 项（保持上一轮 `builtin.c`、`compat.c`、`const.c`、`extern.c`、`offsetof.c`、`typedef.c` 通过，条件运算符重构后 `usualconv.c` 保持通过）；编译失败 9（GNU `?:` 省略中间值、`asm`、`__va_area__`、复合字面量常量初始化、`# 200` 行标记等），链接失败 3（`alloca`、原子符号、common 重复定义），运行失败 12（`_Alignas` 对齐、属性、位域布局、`_Bool` 语义、`typeof`/类型提升差异、语句表达式 `sizeof` 副作用、VLA、可变参数、TLS 行为等）。
+
+本轮修复（多测试集覆盖：位域/整数提升与条件运算符类型合并）：
+
+- 在 `Symbol` 与 `Operand` 中记录位域宽度 `bit_width`，结构体成员声明、匿名结构/联合体展开、成员访问与标识符表达式均传播该位宽；普通变量/表达式/转换结果清零，避免位宽泄漏到后续运算。
+- 重写 ELF/Mach-O 后端的 `common_arith_type()`：先按 C 整型提升规则处理 `char`/`short`、位域与 `int`/`long`/`long long`，再做常规算术转换。无符号位域宽度小于 32 提升为有符号 `int`，宽度 32 提升为 `unsigned int`，宽度大于 32 保留为无符号 64 位；移位表达式只提升左操作数，结果类型同样按位域/小数类型处理。
+- 扩展 `conditional_expression()`：先保存真分支原始值并延迟转换，解析假分支后用 `cond_common_type()` 合并两分支类型（数组退化、整数提升、浮点精度提升、指针/`void*` 及函数指示符保留规则），随后分别强制转换并写入统一结果槽，修复条件表达式结果类型与运行时值转换不一致的问题。
+- 新增回归 `tests/scc_suite/advanced/34_integer_promotion_conditional.c`，覆盖无符号位域 `u3`/`u31`/`u32`、`unsigned long`/`long long` 位域提升、位域上的移位/一元运算、`?:` 合并类型、`unsigned char`/`short` 提升以及函数指示符与 `void*` 条件选择；不含自增/复合赋值，PE compile/link-only 通过。
+- 影响：c-testsuite 保持 `220/220`；`tests/scc_suite` `48→49`；TinyCC tests2 `100→101`（`93_integer_promotion.c` 通过，输出不匹配 `13→12`）；wacc 保持 `101/101`；chibicc 保持 `17/41`（`usualconv.c` 无回归）；多套件合计 `486/560→488/561`。
 
 本轮修复（M7/M8 声明说明符与类型系统内建）：
 
