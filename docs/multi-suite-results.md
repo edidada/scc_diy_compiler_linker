@@ -14,12 +14,12 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 67 | 67 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 68 | 68 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
 | `tinycc/tests/tests2` | 150 | 105 | 16 | 13 | 16 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
 | `chibicc/test` | 41 | 28 | 4 | 1 | 8 | 0 |
-| **合计** | **579** | **521** | **20** | **14** | **24** | **3** |
+| **合计** | **580** | **522** | **20** | **14** | **24** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
@@ -27,6 +27,12 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 - tinycc/tests2：输出不匹配（15，其中 2 项仅缺少 TinyCC 编译器告警行已由脚本单独标注；其余含 `cleanup`/构造器/backtrace/VLA 重用/浮点字面量、`161_vla.c` 的运行时 VLA `sizeof` 尺寸、`144_tls.c` 的线程局部存储行为差异等；`102_alignas.c` 与 `33_ternary_op.c` 运行值已与期望一致但期望含 TinyCC 告警行）、链接失败（13，含 `113_btdll.c` 缺 `tcc_backtrace`、`117_builtins.c` 缺内建字符串函数与 `alloca`，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、无效类型标识符（6，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、`asm` 未声明（2）、其余编译/类型错误若干（含 computed goto/label、复合字面量、缺头文件等；参数边界引用前序形参已不再报未声明；`124_atomic_counter.c` 已通过）。
 - wacc：全部 101 个 valid 用例通过，无失败。
 - chibicc/test：41 项通过 28 项；编译失败 4（`asm`、`__va_area__`、全局地址初始化、computed goto），链接失败 1（`alloca`），运行失败 8（属性 `packed`/`aligned`、位域布局、局部帧布局指针差、`typeof`/类型提升差异、VLA、可变参数、TLS 行为、`atomic.c` 中 `_Atomic` 左值自增/复合赋值尚非原子、`line.c` 非标准 `#line` 行号期望等；`alignof.c` 与 `pointer.c` 已通过）。
+
+本轮修复（M6 预处理器：跨物理行宏名与左括号组成的调用）：
+
+- 修复逻辑行收集阶段只识别“同一行内函数宏名后紧跟 `(` 且实参未闭合”的问题：当一条有效非指令物理行以宏标识符结尾、下一条物理行以 `(` 开头时，先把两行拼成一个逻辑行，再进行宏展开；这样 `DOUBLE\n(5)`、对象宏别名 `#define ALIAS DOUBLE` 展开后再调用 `ALIAS\n(5)`，以及实参跨多行的宏调用都能正确展开，同时继续累计额外物理行以保持 `__LINE__` 与逻辑行号正确。
+- 新增回归 `tests/scc_suite/advanced/53_preprocessor_macro_newline.c`，覆盖函数宏名与 `(` 分行的调用、对象宏别名分行调用、实参跨多行调用；测试兼容 PE compile/link-only。
+- 影响：c-testsuite 保持 `220/220`（本轮 M6 能力已无 c-testsuite 剩余失败）；`tests/scc_suite` `67→68`；TinyCC tests2 保持 `105/150`；wacc 保持 `101/101`；chibicc 保持 `28/41`；多套件合计 `521/579→522/580`；PE `run_scc_suite.sh` `77/81→78/82`（4 项既有 PE 限制不变）。
 
 本轮修复（M7/M8 对齐语义：`_Alignas` 显式对齐、结构体布局、数组 ABI 对齐与 ELF/Mach-O 节对齐）：
 

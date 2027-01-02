@@ -1212,6 +1212,25 @@ static int line_has_unclosed_macro(const char *line){
     return 0;
 }
 
+/* Return true when a physical line ends with a macro identifier and the next
+   physical line begins with '('.  The macro call must be joined before a
+   function-like macro (or an object macro expanding to one) is rescanned. */
+static int line_macro_before_paren(const char *line, const char *next){
+    int n, e;
+    while(*next==' '||*next=='\t'||*next=='\r') next++;
+    if(*next!='(') return 0;
+    n=strlen(line);
+    while(n>0 && (line[n-1]==' '||line[n-1]=='\t'||line[n-1]=='\r')) n--;
+    e=n;
+    while(e>0 && is_idc(line[e-1])) e--;
+    if(e==n || !is_id0(line[e])) return 0;
+    char *nm=xstrndup(line+e,n-e);
+    Macro *m=macro_find(nm);
+    int ok=m!=NULL;
+    free(nm);
+    return ok;
+}
+
 static void apply_line_marker(int newline, char *rest, int *logical_line,
                               const char **cur_file, const char *display){
     if(newline>0) *logical_line=newline-1;
@@ -1259,7 +1278,8 @@ static void process_text(const char *text, FILE *out, const char *display, int d
             if(*p=='\n') p++;
             char *lead=lb.s; while(*lead==' '||*lead=='\t'||*lead=='\r') lead++;
             int need_more=span_s||span_c;
-            if(!need_more && active && *lead!='#' && line_has_unclosed_macro(lb.s))
+            if(!need_more && active && *lead!='#' &&
+               (line_has_unclosed_macro(lb.s) || line_macro_before_paren(lb.s,p)))
                 need_more=1;
             if(need_more){
                 pb_ch(&lb,' ');
