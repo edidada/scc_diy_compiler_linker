@@ -4611,14 +4611,14 @@ void primary_expression()
             int lit_u = tkint_unsigned ? T_QUNSIGNED : 0;
             unsigned long long uv = (unsigned long long)tkvalue64;
             if (tkint_long >= 2) {
-                if (tkint_unsigned)
+                if (tkint_unsigned || (tkint_hex && uv > 0x7fffffffffffffffULL))
                     num_type.t = T_LONG | T_QLONGLONG | T_QUNSIGNED;
                 else
                     num_type.t = T_LONG | T_QLONGLONG;
             } else if (tkint_long == 1) {
                 if (tkint_unsigned)
                     num_type.t = T_LONG | T_QUNSIGNED;
-                else if (uv <= 0x7fffffffffffffffULL)
+                else if (!tkint_hex || uv <= 0x7fffffffffffffffULL)
                     num_type.t = T_LONG;
                 else
                     num_type.t = T_LONG | T_QUNSIGNED;
@@ -4641,10 +4641,8 @@ void primary_expression()
             } else {
                 if (uv <= 0x7fffffffULL)
                     num_type.t = T_INT;
-                else if (uv <= 0x7fffffffffffffffULL)
-                    num_type.t = T_LONG;
                 else
-                    num_type.t = T_LONG | T_QLONGLONG | T_QUNSIGNED;
+                    num_type.t = T_LONG;
             }
             operand_push(&num_type, SC_GLOBAL, tkvalue64);
         }

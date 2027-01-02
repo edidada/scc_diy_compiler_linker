@@ -10,23 +10,29 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，M8 GNU 省略中间操作数条件表达式轮后）：
+当前基线（macos 分支，多测试集成全覆盖）
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 51 | 51 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 52 | 52 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
 | `tinycc/tests/tests2` | 150 | 101 | 24 | 13 | 12 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| `chibicc/test` | 41 | 20 | 6 | 3 | 12 | 0 |
-| **合计** | **563** | **493** | **30** | **16** | **24** | **3** |
+| `chibicc/test` | 41 | 21 | 6 | 3 | 11 | 0 |
+| **合计** | **564** | **495** | **30** | **16** | **23** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
 - tinycc/tests2：输出不匹配（12，剩余为 `cleanup`/构造器/backtrace/VLA 重用/浮点字面量等真实差异）、链接失败（13，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、缺少标识符或常量（4）、无效类型标识符（4，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、未声明 `'n'`（2，VLA 参数作用域/类型）、其余编译/类型错误若干（含 `__FUNCTION__`、`size_t`、computed goto/label、复合字面量等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
-- chibicc/test：41 项通过 20 项（新增 `arith.c`）；编译失败 6（`asm`、`__va_area__`、全局常量初始化、`# 200` 行标记、typedef 名与标签同名等），链接失败 3（`alloca`、原子符号、common 重复定义），运行失败 12（`_Alignas` 对齐、属性、位域布局、`_Bool` 语义、`typeof`/类型提升差异、语句表达式 `sizeof` 副作用、VLA、可变参数、TLS 行为等）。
+- chibicc/test：41 项通过 21 项（新增 `literal.c`）；编译失败 6（`asm`、`__va_area__`、全局常量初始化、`# 200` 行标记、typedef 名与标签同名等），链接失败 3（`alloca`、原子符号、common 重复定义），运行失败 11（`_Alignas` 对齐、属性、位域布局、`_Bool` 语义、`typeof`/类型提升差异、语句表达式 `sizeof` 副作用、VLA、可变参数、TLS 行为等）。
+
+本轮修复（多测试集覆盖：64 位整数字面量后缀与溢出符号类型）：
+
+- 修正 `primary_expression()` 中 `TK_CINT` 的类型推断：`LL`/`ll` 后缀在十六进制/八进制/二进制溢出时选择无符号 64 位类型，十进制仍按 chibicc/GNU 常见行为保持有符号 `long`；`L` 后缀同样只在非十进制溢出时转为无符号；无后缀超大十进制字面量保持 8 字节有符号类型，使 `0xffffffffffffffffl>>63`、`0xffffffffffffffffll>>63` 为 1，而 `18446744073709551615>>63` 为 -1。
+- 新增回归 `tests/scc_suite/advanced/37_integer_literal_types.c`，覆盖 `l`/`ll` 溢出位移、十进制超大常量符号位移及 `sizeof`；ELF 执行与 PE compile/link-only 均通过。
+- 影响：c-testsuite 保持 `220/220`；`tests/scc_suite` `51→52`；TinyCC tests2 保持 `101/150`；wacc 保持 `101/101`；chibicc `20→21/41`（`literal.c` 通过，运行失败 `12→11`）；多套件合计 `493/563→495/564`；PE `run_scc_suite.sh` `61/65→62/66`（4 项既有 PE 限制不变）。
 
 本轮修复（M8 控制流与运算符：GNU 省略中间操作数的条件表达式 `a ?: b`）：
 
