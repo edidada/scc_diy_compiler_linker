@@ -10,21 +10,28 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，M7/M8 `_Static_assert` 声明轮后）：
+当前基线（macos 分支，M6 UTF-8 扩展标识符轮后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 43 | 43 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 44 | 44 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 98 | 30 | 9 | 13 | 3 |
+| `tinycc/tests/tests2` | 150 | 99 | 29 | 9 | 13 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| **合计** | **514** | **462** | **30** | **9** | **13** | **3** |
+| **合计** | **515** | **464** | **29** | **9** | **13** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
 - tinycc/tests2：输出不匹配（13，剩余为 `cleanup`/构造器/backtrace/VLA 重用/位域提升等真实差异）、缺少类型区分符（8：`inline`/`_Alignas`/`_Atomic`/`typeof`/`__thread` 等 C11/GNU 声明）、链接失败（9，其中 7 项为缺 `main` 的负向/驱动类用例）、缺少标识符或常量（4）、未声明 `'n'`（2，VLA 参数作用域/类型）、`asm`/`__asm__` 未声明（2）、缺少分号（2）、其余编译/类型错误若干（含 `__FUNCTION__`、computed goto/label、别名、复合字面量、`typeof_unqual` 等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
+
+本轮修复（M6 词法与预处理：UTF-8 扩展标识符）：
+
+- 预处理 `tokenize_pp()` 与 `is_id0()`/`is_idc()` 将非 ASCII 字节纳入标识符 token，保留完整 UTF-8 字节序列，使预处理输出不再是逐字节拆分的 token；UTF-8 宏名（包括函数式宏）与普通标识符可正常定义、展开和字符串化。
+- 词法层 `is_nodigit()` 接受高位字节，`get_token()` 将 `>= 0x80` 的 UTF-8 起始字节交给 `parse_identifier()` 扫描连续标识符，并拒绝把文件尾 `EOF` 当成标识符字节。
+- 新增回归 `tests/scc_suite/advanced/29_utf8_identifiers.c`，覆盖西里尔/带重音拉丁/CJK 标识符、UTF-8 对象宏与函数宏；不依赖标准头声明，PE compile/link-only 回归通过。
+- 影响：c-testsuite 保持 220/220；`tests/scc_suite` 43→44；TinyCC tests2 98→99（`83_utf8_in_identifiers.c` 通过）；wacc 101/101；多套件合计 462/514→464/515；PE `run_scc_suite.sh` 53/57→54/58（4 项既有 PE 限制不变）。
 
 本轮修复（M7/M8 声明：C11 `_Static_assert` 静态断言声明）：
 

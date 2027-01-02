@@ -41,6 +41,7 @@
 - M7/M8 聚合初始化器补充（通用聚合初始化游标：混合指示符链 `[i].m[j].k`/`[i][j][k]`、指定子对象后的叶级续接、后续指示符重置、按槽位推断不完整数组长度）：c-testsuite 保持 `220/220`；`tests/scc_suite` 40→41；TinyCC tests2 `95→96/150`（`152_designator_chain.c` 通过）；wacc 101/101；多套件合计 `456/511→458/512`；PE `run_scc_suite.sh` 50/54→51/55（4 项既有 PE 限制不变）。
 - M7/M8 声明补充（C11 `_Static_assert` 关键字与文件/块作用域静态断言声明，常量表达式求值失败时拒绝，复杂类型表达式平衡消费且不产生运行时符号）：c-testsuite 保持 `220/220`；`tests/scc_suite` 41→43；TinyCC tests2 `96→98/150`（`149_parameter_qualifiers.c`、`150_return_qualifiers.c` 通过）；wacc 101/101；多套件合计 `458/512→462/514`；PE `run_scc_suite.sh` 51/55→53/57（4 项既有 PE 限制不变）。
 - `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 53/57 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
+- M6 词法与预处理补充（UTF-8 扩展标识符：预处理 token 切分将非 ASCII 字节视为标识符组成并在重扫输出中保持原字节序列，词法层支持 UTF-8 标识符及含 UTF-8 名称的对象/函数宏）：c-testsuite 保持 `220/220`；`tests/scc_suite` 43→44；TinyCC tests2 `98→99/150`（`83_utf8_in_identifiers.c` 通过）；wacc 101/101；多套件合计 `462/514→464/515`；PE `run_scc_suite.sh` 53/57→54/58（4 项既有 PE 限制不变）。
 
 ## 里程碑
 
@@ -50,6 +51,7 @@
 - [x] 对象宏、函数宏、可变参数宏、`#`/`##`、递归抑制与 `#undef`。
 - [x] `#if/#ifdef/#ifndef/#elif/#else/#endif`、`defined`、常量表达式与 `#error/#line/#pragma`；`#if` 支持完整字符转义（`\0`/八进制/十六进制/常见转义/宽字符前缀）、二进制整数字面量、短路逻辑与条件运算，并接受 ISO C 空指令 `#`。
 - [x] 预定义宏 `__LINE__`/`__FILE__` 等。
+- [x] 扩展标识符词法/预处理：预处理 token 化与词法分析支持 UTF-8 标识符（Cyrillic、带重音拉丁、CJK 等）并保持与宏展开的连续性，修复 TinyCC `83_utf8_in_identifiers.c`。
 - [x] 最小标准头补齐固定宽度整数类型、`setjmp`/`pthread`/`semaphore` ABI 尺寸、`float.h`/`limits.h`/`errno.h`/`signal.h` 与 `sys/mman.h` 等声明（Linux ELF/TinyCC 头文件用例）。
 - [x] `math.h` 补齐 C99 双精度/单精度数学函数与 `lround`/`llround`、`M_PI`/`M_E`/`HUGE_VAL` 声明，修复隐式 `int` 返回导致的 `sinh`/`cosh`/`tanh`/`round` 结果错误。
 - [x] 预处理 token 级重扫：函数宏展开结果可与后续 `(` 跨边界再次展开（`CAT(A,B)(x)` 类），`##` 空参数/占位符 pasting 不再与后续 token 粘连；`#include` 头文件名不再被 token 空格拆开。

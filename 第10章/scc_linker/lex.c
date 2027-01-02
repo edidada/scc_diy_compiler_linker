@@ -96,9 +96,11 @@ TkWord* tkword_insert(char *p)
  **********************************************************/
 int is_nodigit(char c)
 {
+    unsigned char u = (unsigned char)c;
     return (c >= 'a' && c <= 'z') ||
         (c >= 'A' && c <= 'Z') ||
-        c == '_' || c == '$';
+        c == '_' || c == '$' ||
+        (c != (char)-1 && u >= 0x80);
 }
 
 /***********************************************************
@@ -1128,6 +1130,17 @@ void get_token()
 		play_sp--;
 	}
 	preprocess();
+	if ((unsigned char)ch >= 0x80 && ch != (char)-1)
+	{
+		TkWord* tp;
+		parse_identifier();
+		tp = tkword_insert(tkstr.data);
+		token = tp->tkcode;
+		if (cap_active)
+			cap_record_current();
+		syntax_indent();
+		return;
+	}
 	switch(ch) 
 	{
     case 'a': case 'b': case 'c': case 'd': case 'e': case 'f': case 'g': 

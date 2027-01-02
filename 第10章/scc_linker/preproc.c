@@ -109,7 +109,7 @@ static void macro_pop(const char *name){
         p=&(*p)->next;
     }
 }
-static int is_id0(char c){ return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||c=='_'||c=='$'; }
+static int is_id0(char c){ unsigned char u=(unsigned char)c; return (c>='a'&&c<='z')||(c>='A'&&c<='Z')||c=='_'||c=='$'||u>=0x80; }
 static int is_idc(char c){ return is_id0(c)||(c>='0'&&c<='9'); }
 static char *trim_dup(const char *s,int n){
     while(n>0 && (*s==' '||*s=='\t'||*s=='\r')){s++;n--;}
