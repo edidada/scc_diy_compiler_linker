@@ -385,3 +385,11 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 - 修复 macOS c-testsuite `00189` 的 `_stdout` 未定义链接失败与外部函数指针 `fprintf` 数据重定位失败，使 macOS 严格门禁达到 `220/220`。
 - 新增回归 `tests/scc_suite/advanced/56_stdio_streams.c`，在 ELF/Mach-O 下检查流指针非空，通过全局外部函数指针 `scc_fprintf_ptr` 向 `stdout` 输出，PE 下仅验证编译/链接；PE `run_scc_suite.sh` `80/84→81/85`（4 项既有 PE 限制不变）。
 - 影响：tests/scc_suite `70→71/71`，多套件合计 `526/582→527/583`（90.4%）；c-testsuite ELF/macOS 均保持 `220/220`，TinyCC `107/150`、wacc `101/101`、chibicc `28/41` 不变。
+
+本轮修复（M7/M8 声明与初始化：K&R 旧式函数定义与范围聚合初值）：
+
+- 声明符/形参解析支持 K&R 旧式函数定义与声明：`f(a, b)` 标识符列表先生成未定类型形参，函数体前解析 `float x;` 等参数声明并回填类型；形参声明中定义的 struct 标签仅保留函数原型作用域，解析后恢复标签表。K&R `float` 形参按默认实参提升以 `double` 传入并在函数入口转换为 `float` 局部变量；若此前已有显式 `float` 原型则沿用原 `float` ABI。TinyCC `133_old_func.c` 由编译失败转为通过。
+- 修复块作用域函数声明后置定义/引用的符号刷新：`coffsym_add_update` 在符号名已存在时刷新定义字段，使先出现未定义引用再遇到定义时符号值/节正确更新；同时未定义引用不覆盖既有的已定义符号，避免破坏 `static` 函数引用。
+- GNU 范围指示符的全局/静态聚合初始化支持花括号聚合、字符串与复合字面量：解析首个元素后复制初始化字节及数据重定位到范围内其余元素；自动存储继续使用 token 捕获重放。
+- 新增回归 `tests/scc_suite/advanced/57_kr_oldstyle_func.c`（旧式定义、`float` 提升、已有 float 原型、块作用域函数声明后置定义）、`58_range_init_aggregate.c`（静态结构体/二维数组范围聚合初值）；PE 下两用例仅编译/链接验证。
+- 影响：TinyCC tests2 `107→108/150`（`compile_fail` 16→15），wacc `101/101`、chibicc `28/41`、c-testsuite `220/220` 不变，tests/scc_suite `71→73/73`，多套件合计 `527/583→530/585`（90.6%）；PE `run_scc_suite.sh` `81/85→83/87`（4 项既有 PE 限制不变）。

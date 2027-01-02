@@ -894,6 +894,88 @@ static Type clone_struct_with_flex_len(Type *type, int count)
 
 static int token_is_typedef(int v);
 
+static int function_has_oldstyle_params(Type *ft)
+{
+	Symbol *s;
+	if ((ft->t & T_BTYPE) != T_FUNC || !ft->ref)
+		return 0;
+	for (s = ft->ref->next; s; s = s->next)
+		if (s->old_style)
+			return 1;
+	return 0;
+}
+
+/* Parse the K&R parameter declaration list between the identifier list and
+ * the function body, e.g.  float fx(x) float x; { ... }.
+ * Tags declared in this list have prototype/function scope only, so the
+ * token struct-table entries are restored after the list is consumed. */
+static void parse_oldstyle_param_declarations(Type *ft)
+{
+	int old_count = tktable.count;
+	int i;
+	Symbol **saved = NULL;
+	if (old_count > 0)
+	{
+		saved = (Symbol **)malloc(sizeof(Symbol *) * old_count);
+		if (!saved)
+			error("内存分配失败");
+		for (i = 0; i < old_count; i++)
+			saved[i] = ((TkWord *)tktable.data[i])->sym_struct;
+	}
+	while (token != TK_BEGIN && token != TK_SEMICOLON && token != TK_EOF)
+	{
+		Type btype, pt;
+		int name;
+		while (token == KW_REGISTER || token == KW_AUTO ||
+		       token == KW_CONST || token == KW_VOLATILE ||
+		       token == KW_RESTRICT)
+		{
+			syntax_state = SNTX_SP;
+			get_token();
+		}
+		if (!type_specifier(&btype))
+			error("无效类型标识符");
+		while (1)
+		{
+			Symbol *ps;
+			pt = btype;
+			name = 0;
+			declarator(&pt, &name, NULL);
+			if (pt.t & T_ARRAY)
+				pt.t &= ~T_ARRAY;
+			if ((pt.t & T_BTYPE) == T_FUNC)
+				mk_pointer(&pt);
+			for (ps = ft->ref ? ft->ref->next : NULL; ps; ps = ps->next)
+			{
+				if ((ps->v & ~SC_PARAMS) == name)
+				{
+					ps->type = pt;
+					/* K&R float parameters are passed using the default
+					 * argument promotion (double) but behave as float
+					 * inside the function body. */
+					ps->old_style = ((pt.t & T_BTYPE) == T_FLOAT) ? 2 : 0;
+					break;
+				}
+			}
+			if (token == TK_COMMA)
+			{
+				get_token();
+				continue;
+			}
+			break;
+		}
+		skip(TK_SEMICOLON);
+	}
+	/* Restore file-scope tag visibility. */
+	for (i = 0; i < tktable.count; i++)
+	{
+		TkWord *tw = (TkWord *)tktable.data[i];
+		tw->sym_struct = (i < old_count) ? saved[i] : NULL;
+	}
+	if (saved)
+		free(saved);
+}
+
 void external_declaration(int l)
 {
 	Type btype, type;
@@ -951,6 +1033,12 @@ void external_declaration(int l)
 		type = btype;
 		declarator (&type, &v, NULL);
 
+		if ((type.t & T_BTYPE) == T_FUNC &&
+		    function_has_oldstyle_params(&type) &&
+		    token != TK_BEGIN && token != TK_SEMICOLON &&
+		    token != TK_COMMA)
+			parse_oldstyle_param_declarations(&type);
+
 		if (token == TK_BEGIN) //函数定义
 		{
 			if (l == SC_LOCAL)
@@ -962,6 +1050,22 @@ void external_declaration(int l)
 			{
 				if ((sym->type.t & T_BTYPE) != T_FUNC)
 					error("'%s'重定义", get_tkstr(v));
+				/* If an explicit prototype with a float parameter was visible
+				 * before this K&R definition, calls made through the prototype
+				 * pass float in the ABI instead of the default-promoted double. */
+				if (sym->type.ref && type.ref)
+				{
+					Symbol *op = sym->type.ref->next;
+					Symbol *np = type.ref->next;
+					while (op && np)
+					{
+						if (np->old_style == 2 && op->old_style == 0 &&
+						    (op->type.t & T_BTYPE) == T_FLOAT)
+							np->old_style = 0;
+						op = op->next;
+						np = np->next;
+					}
+				}
 				sym->type = type;
 			}
 			else
@@ -1541,15 +1645,44 @@ static void initializer_aggregate_braced(Type *root, int base, Section *sec)
 							esize = type_size(&elem, &ealign);
 							if (sec)
 							{
-								Operand saved;
-								assignment_expression();
-								saved = *optop;
-								operand_pop();
-								for (j = first; j <= last; j++)
+								/* Static/global range initializer: parse the first
+								 * element once, then copy both initialized bytes and
+								 * data relocations to every remaining element.  Supports
+								 * braced aggregates, strings and compound literals. */
+								int first_off = base + first * esize;
+								initializer_rec(&elem, first_off, sec);
+								if (esize > 0)
 								{
-									operand_push(&saved.type, saved.r, saved.value);
-									optop->sym = saved.sym;
-									init_variable(&elem, sec, base + j * esize, 0);
+									int old_bytes = sec_rel ? sec_rel->data_offset : 0;
+									int nrel = old_bytes / (int)sizeof(CoffReloc);
+									CoffReloc *snap = NULL;
+									if (nrel > 0)
+									{
+										snap = (CoffReloc *)malloc(old_bytes);
+										memcpy(snap, sec_rel->data, old_bytes);
+									}
+									for (j = first + 1; j <= last; j++)
+									{
+										int dst = base + j * esize;
+										memcpy(sec->data + dst, sec->data + first_off, esize);
+										if (snap)
+										{
+											int k;
+											for (k = 0; k < nrel; k++)
+											{
+												int roff = (int)snap[k].offset;
+												if ((int)snap[k].section == (int)sec->index &&
+												    roff >= first_off && roff < first_off + esize)
+												{
+													CoffReloc *nr = (CoffReloc *)section_ptr_add(sec_rel, sizeof(CoffReloc));
+													*nr = snap[k];
+													nr->offset = (DWORD)(dst + (roff - first_off));
+												}
+											}
+										}
+									}
+									if (snap)
+										free(snap);
 								}
 							}
 							else
@@ -3752,6 +3885,8 @@ static void apply_decl_node(DeclNode *node, Type *base, Type *out)
 	}
 }
 
+static int decl_token_starts_type(int t);
+
 static void parse_param_list(Symbol **out_params, int *fc, int *out_variadic)
 {
 	Symbol *first = NULL, **plast = &first, *s;
@@ -3765,6 +3900,37 @@ static void parse_param_list(Symbol **out_params, int *fc, int *out_variadic)
 	int n;
 
 	get_token(); /* '(' */
+	/* K&R old-style identifier list: f(a, b) ... */
+	if (token >= TK_IDENT && !token_is_typedef(token) &&
+	    !decl_token_starts_type(token))
+	{
+		while (token != TK_CLOSEPA && token != TK_EOF)
+		{
+			if (token < TK_IDENT)
+				expect("形参名");
+			n = token;
+			get_token();
+			s = sym_push(n | SC_PARAMS, &int_type, 0, 0);
+			s->old_style = 1;
+			*plast = s;
+			plast = &s->next;
+			if (token == TK_CLOSEPA)
+				break;
+			skip(TK_COMMA);
+		}
+		syntax_state = SNTX_DELAY;
+		skip(TK_CLOSEPA);
+		if (token == TK_BEGIN)
+			syntax_state = SNTX_LF_HT;
+		else
+			syntax_state = SNTX_NUL;
+		syntax_indent();
+		*out_params = first;
+		if (out_variadic)
+			*out_variadic = 0;
+		*fc = KW_CDECL;
+		return;
+	}
 	while (token != TK_CLOSEPA && token != TK_EOF)
 	{
 		if (token == TK_ELLIPSIS)

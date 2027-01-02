@@ -180,12 +180,21 @@ void coffsym_add_update(Symbol *s, int val, int sec_index,
 		name = ((TkWord*)tktable.data[s->v])->spelling; 
 		s->c = coffsym_add(sec_symtab,name,val,sec_index,type,StorageClass);
 	}
-	else //函数先声明后定义
+	/* coffsym_add returns an existing entry for a repeated name.  Refresh
+	 * definition fields when this is a definition, or when the new entry is
+	 * only an undefined reference to an existing undefined symbol.  An
+	 * undefined reference must not clobber an already-defined entry (for
+	 * example a block-scope function declaration referring to an earlier
+	 * static definition). */
+	cfsym = &((CoffSym *)sec_symtab->data)[s->c];
+	if (sec_index != IMAGE_SYM_UNDEFINED ||
+	    cfsym->Section == IMAGE_SYM_UNDEFINED)
 	{
-		cfsym = &((CoffSym *)sec_symtab->data)[s->c];
-        cfsym->Value = val;
-        cfsym->Section = sec_index;
-        cfsym->StorageClass = StorageClass;
+		cfsym->Value = val;
+		cfsym->Section = sec_index;
+		if (type)
+			cfsym->Type = type;
+		cfsym->StorageClass = StorageClass;
 	}
 }
 

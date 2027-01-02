@@ -1878,6 +1878,8 @@ void gen_invoke(int nb_args)
         in_va[i] = 0;
         if (sa) {
             pass_t[i] = sa->type;
+            if (sa->old_style == 2 && (pass_t[i].t & T_BTYPE) == T_FLOAT)
+                pass_t[i].t = (pass_t[i].t & ~T_BTYPE) | T_DOUBLE;
             sa = sa->next;
         } else {
             pass_t[i] = at;
@@ -2073,6 +2075,7 @@ void gen_prolog(Type *func_type)
     int p_reg[64];
     int p_stack_off[64];
     int p_is_struct[64];
+    int p_old_double[64];
     int gp_used, sse_used = 0, stack_bytes = 0;
     int i;
     int align, size, alloc_size;
@@ -2111,6 +2114,8 @@ void gen_prolog(Type *func_type)
         if (align < 1)
             align = 1;
         p_is_struct[param_count] = is_aggregate_type(&ps->type);
+        p_old_double[param_count] = (ps->old_style == 2 &&
+                                     (ps->type.t & T_BTYPE) == T_FLOAT);
         p_size[param_count] = size;
         alloc_size = size;
         if (p_is_struct[param_count] && alloc_size < 8)
@@ -2173,13 +2178,29 @@ void gen_prolog(Type *func_type)
         if (p_kind[i] == 0) {
             emit_store_mem(R_15, p_offset[i], width, arg_regs[p_reg[i]]);
         } else if (p_kind[i] == 1) {
-            emit_xmm_to_rax_bits(p_reg[i], p_bt[i] == T_FLOAT);
-            emit_store_mem(R_15, p_offset[i], width, R_AX);
+            if (p_old_double[i]) {
+                Type dbl, flt;
+                dbl.t = T_DOUBLE; dbl.ref = NULL; dbl.align = 0;
+                flt.t = T_FLOAT; flt.ref = NULL; flt.align = 0;
+                emit_xmm_to_rax_bits(p_reg[i], 0);
+                emit_convert_rax_bits(&dbl, &flt);
+                emit_store_mem(R_15, p_offset[i], width, R_AX);
+            } else {
+                emit_xmm_to_rax_bits(p_reg[i], p_bt[i] == T_FLOAT);
+                emit_store_mem(R_15, p_offset[i], width, R_AX);
+            }
         } else {
             if (p_bt[i] == T_LDOUBLE) {
                 emit_lea(R_8, R_BP, 16 + p_stack_off[i]);
                 emit_lea(R_9, R_15, p_offset[i]);
                 emit_copy_bytes(R_8, R_9, 16);
+            } else if (p_old_double[i]) {
+                Type dbl, flt;
+                dbl.t = T_DOUBLE; dbl.ref = NULL; dbl.align = 0;
+                flt.t = T_FLOAT; flt.ref = NULL; flt.align = 0;
+                emit_load_mem(R_AX, R_BP, 16 + p_stack_off[i], 8);
+                emit_convert_rax_bits(&dbl, &flt);
+                emit_store_mem(R_15, p_offset[i], width, R_AX);
             } else {
                 emit_load_mem(R_AX, R_BP, 16 + p_stack_off[i], 8);
                 emit_store_mem(R_15, p_offset[i], width, R_AX);

@@ -265,6 +265,7 @@ typedef struct Symbol
     int anon_group;             // 匿名结构体/联合体展开成员的分组编号，0 表示普通成员
     int anon_group_union;       // 该匿名分组成员是否来自 union
     int bit_width;              // 位域宽度，0 表示普通成员
+    int old_style;              // K&R 旧式函数定义中尚未给出类型声明的形参
     int flex_extra;             // 结构体灵活数组成员初始化时额外分配的对象存储字节数
 } Symbol;
 
