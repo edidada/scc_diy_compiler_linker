@@ -178,8 +178,26 @@ class SuiteResult:
         }
 
 
+def tinycc_output_equal(got_bytes, exp_bytes):
+    """按 TinyCC tests2 自身的 diff -Nbu 规则比较输出。
+
+    GNU diff -b 忽略空白数量差异（包括行尾空格差异以及末尾缺少换行），
+    但不是忽略所有空白，因此先把连续横向空白折叠成一个空格再逐行比较。
+    """
+    def canon(data):
+        text = data.decode("utf-8", "replace").replace("\r\n", "\n")
+        lines = []
+        for line in text.splitlines():
+            line = re.sub(r"[ \t\f\v]+", " ", line).strip()
+            lines.append(line)
+        while lines and lines[-1] == "":
+            lines.pop()
+        return lines
+    return canon(got_bytes) == canon(exp_bytes)
+
+
 def run_positive_case(scc, work, case_name, src, expected_fn=None,
-                      extra_objs=None, run_args=None):
+                      extra_objs=None, run_args=None, tinycc_diff=False):
     """返回 (status, kind, reason)。status: pass/compile/link/runtime/output。"""
     d = work / case_name.replace("/", "_")
     if d.exists():
@@ -210,10 +228,14 @@ def run_positive_case(scc, work, case_name, src, expected_fn=None,
         return "runtime", "运行超时", "运行超时"
     if expected_fn is not None:
         exp_rc, exp_out = expected_fn()
-        got = p.stdout.decode("utf-8", "replace").replace("\r\n", "\n")
-        exp = exp_out.decode("utf-8", "replace").replace("\r\n", "\n")
-        if got != exp:
-            return "output", "输出不匹配", "输出不匹配"
+        if tinycc_diff:
+            if not tinycc_output_equal(p.stdout, exp_out):
+                return "output", "输出不匹配", "输出不匹配"
+        else:
+            got = p.stdout.decode("utf-8", "replace").replace("\r\n", "\n")
+            exp = exp_out.decode("utf-8", "replace").replace("\r\n", "\n")
+            if got != exp:
+                return "output", "输出不匹配", "输出不匹配"
         if exp_rc is not None and p.returncode != exp_rc:
             return "output", "退出码不匹配", "退出码=%d(期望%d)" % (p.returncode, exp_rc)
         return "pass", "", ""
@@ -293,7 +315,8 @@ def suite_tinycc(base, scc, work):
         run_args = ["arg1", "arg2", "arg3", "arg4", "arg5"] if src.stem == "31_args" else []
         st, kind, reason = run_positive_case(
             scc, work, "tcc_" + src.stem, src,
-            expected_fn=lambda t=expected_text: (0, t), run_args=run_args)
+            expected_fn=lambda t=expected_text: (0, t), run_args=run_args,
+            tinycc_diff=True)
         if st == "pass":
             r.passed += 1
         else:

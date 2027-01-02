@@ -10,21 +10,29 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 `SCC_TARGET_ELF=ON` 构建 Linux x86_64 ELF64 可重定位对象后端；SCC 用 `-c` 生成 `.o`，测试脚本仅调用 `cc -no-pie` 负责把 `.o` 链接成可执行文件，不把系统编译器当作 C 编译器后端。wacc 套件没有内嵌期望值，系统编译器只作为期望结果 oracle。
 
-当前基线（macos 分支，M6 多行函数宏、字符串化空白与 stdatomic 头轮后）：
+当前基线（macos 分支，多测试集聚合初始化器、TinyCC diff 对齐轮后）：
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 35 | 35 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 36 | 36 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
-| `tinycc/tests/tests2` | 150 | 87 | 35 | 10 | 18 | 3 |
+| `tinycc/tests/tests2` | 150 | 92 | 33 | 10 | 15 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| **合计** | **506** | **443** | **35** | **10** | **18** | **3** |
+| **合计** | **507** | **449** | **33** | **10** | **15** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
-- tinycc/tests2：输出不匹配（18）、缺少类型区分符（10：`inline`/`_Alignas`/`_Atomic`/`typeof`/`__thread` 等 C11/GNU 声明）、链接失败（10，其中 7 项为缺 `main` 的负向/驱动类用例）、缺少标识符或常量（4）、类型尺寸未知（4）、其他（17，含未声明标识符/`__FUNCTION__`/switch 语法等）。
+- tinycc/tests2：输出不匹配（15，剩余为 `cleanup`/构造器/backtrace/VLA 重用/数学库/位域提升等真实差异）、缺少类型区分符（10：`inline`/`_Alignas`/`_Atomic`/`typeof`/`__thread` 等 C11/GNU 声明）、链接失败（10，其中 7 项为缺 `main` 的负向/驱动类用例）、缺少标识符或常量（4）、未声明 `'n'`（2，VLA 参数作用域/类型）、`asm`/`__asm__` 未声明（3）、类型尺寸未知（2）、其他（7，含 `__FUNCTION__`、switch/label、别名、复合字面量、静态断言等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
+
+本轮修复（多测试集覆盖：空/灵活数组初始化器与 TinyCC 输出比较对齐）：
+
+- 修复未指定长度的数组在 GNU 空初始化器 `int x[] = {}` 下无法推断长度的问题：`infer_array_len()` 区分空花括号初始化（合法推断长度 0）与非花括号初始化，声明层允许将长度设为 0，使 `sizeof`、全局/静态存储分配和聚合初始化都能处理零长度数组。
+- 完善灵活数组成员（`int tail[]`）相关回归：结构体尺寸只计到固定成员，全局/局部/静态结构体的灵活数组成员初始化不再因未知尺寸失败；修复 TinyCC `35_sizeof.c` 与 `80_flexarray.c`。
+- 对齐 `scripts/run_multi_suite.py` 中 TinyCC `tests2` 的输出比较规则：上游 Makefile 使用 `diff -Nbu`，忽略横向空白数量差异及末尾缺少换行；脚本新增 `tinycc_output_equal()` 按该规则归一化后比较，仅对 TinyCC 套件启用，其他套件保持严格比较。修复 `38_multiple_array_index.c`、`71_macro_empty_arg.c`、`76_dollars_in_identifiers.c`。
+- 新增回归 `tests/scc_suite/advanced/22_empty_flexible_init.c`，覆盖未指定长度数组的空初始化器、灵活数组成员结构体尺寸、全局/静态/局部灵活数组成员初始化；测试不使用自增或复合赋值，PE compile/link-only 回归通过。
+- 影响：c-testsuite 保持 220/220；`tests/scc_suite` 35→36；TinyCC tests2 87→92（35_sizeof、38_multiple_array_index、71_macro_empty_arg、76_dollars_in_identifiers、80_flexarray 通过）；wacc 101/101；多套件合计 443/506→449/507；PE `run_scc_suite.sh` 45/49→46/50（4 项既有 PE 限制不变）。
 
 本轮修复（M6 预处理器：多行函数宏调用、`#` 空白保持与 `stdatomic.h`）：
 

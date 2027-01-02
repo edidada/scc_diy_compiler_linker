@@ -77,14 +77,17 @@ static int infer_array_len(Type *type)
 	int depth = 0, paren = 0, bracket = 0;
 	int cur = 0, max = 0, started = 0, designated = 0;
 	int saw_nested_brace = 0;
+	int valid_init = 0;
 
 	tok_capture_begin();
 	if (token == TK_CSTR)
 	{
+		valid_init = 1;
 		get_token();
 	}
 	else if (token == TK_BEGIN)
 	{
+		valid_init = 1;
 		do
 		{
 			if (token == TK_BEGIN) depth++;
@@ -98,6 +101,8 @@ static int infer_array_len(Type *type)
 			get_token();
 	}
 	tok_capture_rewind();
+	if (!valid_init)
+		return -1;
 	n = tok_capture_count();
 	if (n <= 0)
 		return 0;
@@ -285,7 +290,7 @@ void external_declaration(int l)
 					if ((type.t & T_ARRAY) && type.ref && type.ref->c < 0)
 					{
 						int inferred = infer_array_len(&type);
-						if (inferred > 0)
+						if (inferred >= 0)
 							type.ref->c = inferred;
 					}
 				}

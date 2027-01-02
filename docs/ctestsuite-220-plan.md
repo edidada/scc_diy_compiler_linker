@@ -33,7 +33,8 @@
 - 结构体 ABI 与可变参数轮（结构体按值参数/隐藏 sret 返回、结构体变参缓冲与 `__builtin_va_start`/`__builtin_va_arg`、long double 结构体字段与 x87 80 位全局初始化、64 位十六/八/十进制整型字面量按值选择类型、成员访问 `->` 后恢复左值取消）后：c-testsuite `219→220/220` 全部通过（00204 通过）；`FAIL_COMPILE=0`、`FAIL_RUNTIME=0`、`FAIL_OUTPUT=0`。
 - 当前剩余失败分类：无（c-testsuite `tests/single-exec` 220/220）。
 - M6 预处理器与标准头补充（跨物理行函数宏调用、`#` 字符串化保留原始 token 空白、`stdatomic.h` 原子 load/store/compare-exchange 与 fence）：c-testsuite 保持 `220/220`；`tests/scc_suite` 33→35；TinyCC tests2 85→87（136_atomic_gcc_style、151_atomic_header 通过）；wacc 101/101；多套件合计 `439/504→443/506`。
-- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 45/49 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
+- 多测试集覆盖轮（GNU 空初始化器推断零长度数组、灵活数组成员尺寸与初始化、TinyCC `diff -Nbu` 输出比较对齐）：c-testsuite 保持 `220/220`；`tests/scc_suite` 35→36；TinyCC tests2 87→92（35_sizeof、38_multiple_array_index、71_macro_empty_arg、76_dollars_in_identifiers、80_flexarray 通过）；wacc 101/101；多套件合计 `443/506→449/507`。
+- `scripts/run_scc_suite.sh`：PE/Windows 构建通过，Linux compile/link-only 模式下 46/50 通过，4 项为既有的 PE 后端限制（10_multifile、adv/02_operators、adv/03_preprocessor、adv/04_preprocessor_macros）。
 
 ## 里程碑
 
