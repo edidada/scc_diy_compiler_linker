@@ -14,19 +14,26 @@ python3 scripts/run_multi_suite.py --scc build_elf/scc --suites-dir /tmp/scc_pub
 
 | 测试集 | 用例数 | 通过 | 编译失败 | 链接失败 | 运行/输出失败 | 跳过 |
 |---|---:|---:|---:|---:|---:|---:|
-| `tests/scc_suite` | 56 | 56 | 0 | 0 | 0 | 0 |
+| `tests/scc_suite` | 57 | 57 | 0 | 0 | 0 | 0 |
 | `c-testsuite/tests/single-exec` | 220 | 220 | 0 | 0 | 0 | 0 |
 | `tinycc/tests/tests2` | 150 | 101 | 22 | 14 | 13 | 3 |
 | `write_a_c_compiler/stage_*/valid` | 101 | 101 | 0 | 0 | 0 | 0 |
-| `chibicc/test` | 41 | 23 | 6 | 3 | 9 | 0 |
-| **合计** | **568** | **501** | **28** | **17** | **22** | **3** |
+| `chibicc/test` | 41 | 24 | 6 | 3 | 8 | 0 |
+| **合计** | **569** | **503** | **28** | **17** | **22** | **3** |
 
 主要失败原因（脚本自动汇总）：
 
 - c-testsuite：220/220 全部通过，无剩余失败。
 - tinycc/tests2：输出不匹配（13，含 `102_alignas.c` 的 `_Alignas` 实际对齐语义、`cleanup`/构造器/backtrace/VLA 重用/浮点字面量等真实差异）、链接失败（14，含 `113_btdll.c` 缺 `tcc_backtrace`，其中 7 项为缺 `main` 的负向/驱动类用例，其余为 `inline` 外部符号、内建符号与 TLS 定义）、缺少标识符或常量（4）、无效类型标识符（4，旧式 K&R 函数定义与 `asm` 声明）、缺少分号（3，含别名/`typeof_unqual`）、未声明 `'n'`（2，VLA 参数作用域/类型）、其余编译/类型错误若干（含 `size_t`、computed goto/label、复合字面量等）。
 - wacc：全部 101 个 valid 用例通过，无失败。
-- chibicc/test：41 项通过 23 项（本轮新增 `cast.c`、`decl.c`）；编译失败 6（`asm`、`__va_area__`、全局常量初始化、`# 200` 行标记、typedef 名与标签同名等），链接失败 3（`alloca`、原子符号、common 重复定义），运行失败 9（`_Alignas` 对齐、属性、位域布局、局部栈布局指针差、`typeof`/类型提升差异、VLA、可变参数、TLS 行为等）。
+- chibicc/test：41 项通过 24 项（本轮新增 `float.c`）；编译失败 6（`asm`、`__va_area__`、全局常量初始化、`# 200` 行标记、typedef 名与标签同名等），链接失败 3（`alloca`、原子符号、common 重复定义），运行失败 8（`_Alignas` 对齐、属性、位域布局、局部栈布局指针差、`typeof`/类型提升差异、VLA、可变参数、TLS 行为等）。
+
+本轮修复（多测试集覆盖：无符号 64 位整数转浮点与 NaN 比较语义）：
+
+- 在 ELF/Mach-O 后端的 `emit_convert_rax_bits()` 中补齐无符号 64 位整数到 `float`/`double` 的转换：当数值最高位为 1（大于等于 2^63）时，先计算 `(x >> 1) | (x & 1)` 转成有符号浮点再乘 2，保持 round-to-nearest-even；其余值直接使用 `cvtsi2ss`/`cvtsi2sd`。同时浮点转 `int`/`unsigned int` 使用 32 位目标寄存器（`cvttsi2si eax, xmm`），与 x86 ABI/常见编译器一致。
+- 在 `gen_op_float()` 中实现 NaN 无序比较：`==`、`<`、`<=` 仅在 PF=0 且相应条件成立时为真；`!=` 在无序或不等时为真；`>`、`>=` 使用 `seta`/`setae` 自然排除无序结果。修复 chibicc `float.c` 中 `0.0/0.0 == 0.0/0.0`、`!=`、`<`、`<=` 及 `!` 等断言。
+- 新增回归 `tests/scc_suite/advanced/42_float_conversions_nan.c`，覆盖 `unsigned long` 最大值/2^63 转 `float`/`double`、单双精度 NaN 全比较矩阵、NaN 真值判断及有序浮点比较；ELF 执行与 PE compile/link-only 均通过。
+- 影响：c-testsuite 保持 `220/220`；`tests/scc_suite` 保持 `57/57`（含新增回归）；TinyCC tests2 保持 `101/150`；wacc 保持 `101/101`；chibicc `23→24/41`（`float.c` 通过，运行失败 `9→8`）；多套件合计 `501/568→503/569`；PE `run_scc_suite.sh` `66/70→67/71`（4 项既有 PE 限制不变）。
 
 本轮修复（M7/M8 类型系统与未求值上下文：`_Bool` 归一化、`sizeof`/`_Alignof`/`typeof` 操作数不求值）：
 

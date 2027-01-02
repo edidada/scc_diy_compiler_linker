@@ -823,11 +823,45 @@ static void emit_convert_rax_bits(Type *from, Type *to)
             put_u32_at(jmp_disp, (unsigned int)(done - (jmp_disp + 4)));
             return;
         }
-        emit_sse_rr(fb == T_FLOAT ? 0xF3 : 0xF2, 0x2C, 1, R_AX, X_SCRATCH);
+        /* Use a 32-bit destination for int/unsigned int targets, matching
+         * x86 C ABI behavior for out-of-range float-to-int conversions. */
+        emit_sse_rr(fb == T_FLOAT ? 0xF3 : 0xF2, 0x2C, to_w > 4 ? 1 : 0, R_AX, X_SCRATCH);
         emit_extend_reg(R_AX, to_w, type_is_unsigned(to));
         return;
     }
     if (!f_from && f_to) {
+        if (type_bytes(from) == 8 && type_is_unsigned(from)) {
+            /* Unsigned 64-bit to float/double: cvtsi2ss/sd treats RAX as signed.
+             * For values >= 2^63, convert (x >> 1) | (x & 1) and double it,
+             * preserving round-to-nearest-even. */
+            int fast, slow, jdone;
+            emit_test_rr(R_AX);
+            emit_byte(0x0F);
+            emit_byte(0x89); /* jns fast */
+            slow = ind;
+            emit_u32(0);
+            emit_mov_rr(R_CX, R_AX);
+            emit_byte(0x83);
+            emit_byte(0xE0); /* and eax, 1 */
+            emit_byte(0x01);
+            emit_byte(0x48);
+            emit_byte(0xD1); /* shr rcx, 1 */
+            emit_byte(0xE9);
+            emit_byte(0x48);
+            emit_byte(0x09); /* or rax, rcx */
+            emit_byte(0xC8);
+            emit_sse_rr(tb == T_FLOAT ? 0xF3 : 0xF2, 0x2A, 1, X_SCRATCH, R_AX);
+            emit_sse_rr(tb == T_FLOAT ? 0xF3 : 0xF2, 0x58, 0, X_SCRATCH, X_SCRATCH);
+            emit_byte(0xE9);
+            jdone = ind;
+            emit_u32(0);
+            fast = ind;
+            put_u32_at(slow, (unsigned int)(fast - (slow + 4)));
+            emit_sse_rr(tb == T_FLOAT ? 0xF3 : 0xF2, 0x2A, 1, X_SCRATCH, R_AX);
+            put_u32_at(jdone, (unsigned int)(ind - (jdone + 4)));
+            emit_xmm_to_rax_bits(X_SCRATCH, tb == T_FLOAT);
+            return;
+        }
         emit_extend_reg(R_AX, type_bytes(from), type_is_unsigned(from));
         emit_sse_rr(tb == T_FLOAT ? 0xF3 : 0xF2, 0x2A, 1, X_SCRATCH, R_AX);
         emit_xmm_to_rax_bits(X_SCRATCH, tb == T_FLOAT);
@@ -956,7 +990,6 @@ static void gen_op_float(int op, Type *rt)
     Operand *rhs = optop;
     int rb = rt->t & T_BTYPE;
     int single = (rb == T_FLOAT);
-    int cc = 0;
 
     ensure_value_slot(lhs);
     ensure_value_slot(rhs);
@@ -970,15 +1003,42 @@ static void gen_op_float(int op, Type *rt)
     if (op >= TK_EQ && op <= TK_GEQ) {
         emit_ucomi(single, 0, 1);
         switch (op) {
-        case TK_EQ:  cc = 0x94; break;
-        case TK_NEQ: cc = 0x95; break;
-        case TK_LT:  cc = 0x92; break;
-        case TK_LEQ: cc = 0x96; break;
-        case TK_GT:  cc = 0x97; break;
-        case TK_GEQ: cc = 0x93; break;
+        case TK_EQ:
+            /* Ordered equal: ZF=1 and PF=0. */
+            emit_setcc_rax(0x94);
+            emit_setcc_reg(0x9B, R_CX); /* setnp cl */
+            emit_rex(1, R_CX, 0, R_AX);
+            emit_byte(0x21);
+            emit_modrm_reg(R_CX, R_AX);
+            break;
+        case TK_NEQ:
+            /* Unordered or not equal: ZF=0 or PF=1. */
+            emit_setcc_rax(0x95);
+            emit_setcc_reg(0x9A, R_CX); /* setp cl */
+            emit_rex(1, R_CX, 0, R_AX);
+            emit_byte(0x09);
+            emit_modrm_reg(R_CX, R_AX);
+            break;
+        case TK_LT:
+            /* CF=1 and PF=0. */
+            emit_setcc_rax(0x92);
+            emit_setcc_reg(0x9B, R_CX);
+            emit_rex(1, R_CX, 0, R_AX);
+            emit_byte(0x21);
+            emit_modrm_reg(R_CX, R_AX);
+            break;
+        case TK_LEQ:
+            /* CF=1 or ZF=1, but ordered (PF=0). */
+            emit_setcc_rax(0x96);
+            emit_setcc_reg(0x9B, R_CX);
+            emit_rex(1, R_CX, 0, R_AX);
+            emit_byte(0x21);
+            emit_modrm_reg(R_CX, R_AX);
+            break;
+        case TK_GT:  emit_setcc_rax(0x97); break;
+        case TK_GEQ: emit_setcc_rax(0x93); break;
         default: break;
         }
-        emit_setcc_rax(cc);
         lhs->type = int_type;
         lhs->r = SC_TEMP;
         lhs->sym = NULL;
